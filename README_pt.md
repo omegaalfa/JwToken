@@ -376,7 +376,7 @@ $token = $jwt->createToken($payload, 60, ['kid' => 'v2']);
 $jwt->validateToken($token); // true se assinatura estiver consistente
 ```
 
-Se o header não tiver `kid` ou o `kid` não existir em `setHmacKeys`, a biblioteca usa o `secretKey` passado no construtor como fallback.
+Se o header não tiver `kid`, a biblioteca usa o `secretKey` passado no construtor. Se o `kid` estiver presente, mas não estiver registrado, a validação será rejeitada sem fallback.
 
 ## Uso com RS256 (chave pública/privada)
 
@@ -444,7 +444,7 @@ $token = $jwt->createToken($payload, 60, ['kid' => 'k2']);
 $jwt->validateToken($token); // true se o par de chaves e o kid estiverem consistentes
 ```
 
-Se o `kid` informado não existir em `setRsaKeyPaths`, a biblioteca usa os caminhos padrão `pathPrivateKey`/`pathPublicKey`.
+Se o header não tiver `kid`, a biblioteca usa os caminhos padrão `pathPrivateKey`/`pathPublicKey`. Se o `kid` estiver presente, mas não estiver registrado, a validação será rejeitada sem fallback.
 
 #### Estratégia prática de rotação RSA
 

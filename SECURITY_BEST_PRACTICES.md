@@ -2,7 +2,7 @@
 
 ## Overview
 
-This JWT library has been designed with security as a top priority. It implements **RFC 7519** compliance and protects against all known JWT vulnerabilities. However, proper usage and configuration are essential for maintaining security in production environments.
+This JWT library implements defensive controls for JWT/JWS processing relevant to RFC 7519 and RFC 7515. It is not a guarantee against every vulnerability in an integrating application; proper configuration, authorization, key management and operational controls remain essential.
 
 ---
 
@@ -27,6 +27,9 @@ This JWT library has been designed with security as a top priority. It implement
 - ✅ Path traversal prevention in `kid` validation
 - ✅ Integer overflow protection (timestamps limited to ±10 years)
 - ✅ `typ` header validation (must be "JWT")
+- ✅ `crit` validation; unsupported critical headers are rejected
+- ✅ `jwk`, `jku`, `x5u` and `x5c` are not used as key sources
+- ✅ Canonical, unpadded Base64URL validation for all three segments
 - ✅ All timestamp claims validated (`exp`, `iat`, `nbf`)
 - ✅ `jti` type and length validation (16-128 characters)
 
@@ -116,7 +119,7 @@ class RedisRevocationStore implements RevocationStoreInterface
     }
 }
 
-$jwt->setRevocationStore(new RedisRevocationStore($redis));
+$jwt->revocationStore = new RedisRevocationStore($redis);
 ```
 
 **Best practices:**
@@ -151,10 +154,16 @@ openssl genrsa -out private.pem 4096
 openssl rsa -in private.pem -pubout -out public.pem
 
 // Rotate keys regularly
-$jwt->setRsaPrivateKeyPaths([
-    'rsa-2026-q1' => '/secure/path/private-q1.pem',
-    'rsa-2026-q2' => '/secure/path/private-q2.pem', // Rotate quarterly
-]);
+$jwt->setRsaKeyPaths(
+    [
+        'rsa-2026-q1' => '/secure/path/private-q1.pem',
+        'rsa-2026-q2' => '/secure/path/private-q2.pem',
+    ],
+    [
+        'rsa-2026-q1' => '/secure/path/public-q1.pem',
+        'rsa-2026-q2' => '/secure/path/public-q2.pem',
+    ],
+);
 ```
 
 **Key rotation schedule:**
@@ -191,8 +200,8 @@ $sessionToken = $jwt->createToken($sessionPayload, 60); // 1 hour
 Always validate **critical claims** after decoding:
 
 ```php
-$jwt->setExpectedIssuer('https://your-domain.com');
-$jwt->setExpectedAudience('https://api.your-domain.com');
+$jwt->expectedIssuer = 'https://your-domain.com';
+$jwt->expectedAudience = 'https://api.your-domain.com';
 $jwt->setMaxTokenAge(3600); // Max 1 hour since issuance
 
 // Validate token
@@ -241,6 +250,12 @@ if (!$this->hasPermission($payload['sub'], $requiredRole)) {
 ### 8. **Timing Attacks**
 ✅ **Protected:** `hash_equals()` used for HMAC comparison.
 
+### 9. **JOSE Header Injection**
+✅ **Mitigated:** verification keys are resolved only from configured local keys and validated `kid`; embedded or remote key parameters are not trusted.
+
+### 10. **Non-canonical JWT Encoding**
+✅ **Protected:** header, payload and signature require strict, unpadded and canonical Base64URL.
+
 ---
 
 ## 📋 Security Checklist
@@ -276,15 +291,11 @@ If a security incident is suspected:
 
 ---
 
-## 📊 Compliance
+## 📊 Audit scope
 
-This library has been audited for:
-- ✅ **RFC 7519** (JSON Web Token) - 95% compliant
-- ✅ **OWASP Top 10** - All JWT-related vulnerabilities addressed
-- ✅ **CWE-347** (Improper Verification of Cryptographic Signature) - Protected
-- ✅ **CWE-327** (Use of Broken Cryptographic Algorithm) - Protected
+A focused repository code audit was performed on **2026-12-02**, covering `src/JwToken.php` and the dedicated PHPUnit security suite. The review focused on RFC 7515 critical headers, canonical Base64URL parsing, algorithm/key confusion, embedded key parameters, temporal claims and issuer/audience scope.
 
-**Security Rating:** **A+ (9.8/10)**
+This was not an external certification, penetration test of an integrating application or universal compliance declaration. Applications must still enforce authorization, rate limiting, HTTPS, secure key storage, dependency updates and monitoring.
 
 ---
 
@@ -310,6 +321,6 @@ We will respond within **48 hours** and provide a fix within **7 days** for crit
 
 ---
 
-**Last Updated:** 2026-01-02  
-**Audit Status:** ✅ Approved for Production Use  
-**Next Audit:** 2026-07-02
+**Last Updated:** 2026-12-02
+**Audit Status:** Focused repository security review completed
+**Verification:** `composer test`, `composer quality` and the dedicated security tests pass.

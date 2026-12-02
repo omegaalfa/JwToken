@@ -8,14 +8,14 @@ JwToken is a production-ready PHP library for signing, validating and rotating J
 
 ## What's New in version
 
-- ✅ **Enhanced security**: All 15 vulnerabilities fixed, achieving A+ (9.8/10) rating
+- ✅ **Enhanced security**: Strict JWT/JWS parsing and defensive validation are covered by automated security tests
 - ✅ **Stricter validations**: `iat`, `nbf`, `exp` validated during token creation
 - ✅ **Kid format enforcement**: `kid` must match `/^[a-zA-Z0-9_-]{1,64}$/`
 - ✅ **jti length validation**: Between 16-128 characters (prevents brute-force)
 - ✅ **Reduced clock skew**: Maximum reduced from 300s to 60s for better security
 - ✅ **Timestamp protection**: MAX_TIMESTAMP_OFFSET prevents tokens older than 10 years
 - ✅ **Consistent error messages**: Generic errors prevent information disclosure
-- ✅ **API improvements**: Use `setExpectedIssuer()`, `setExpectedAudience()`, `setClockSkew()` methods
+- ✅ **API improvements**: Configure `expectedIssuer`, `expectedAudience` and `setClockSkew()` explicitly
 - ✅ **RFC 7515 hardening**: Unsupported critical headers are rejected and Base64URL segments must be canonical.
 - ✅ **JOSE key-source isolation**: `jwk`, `jku`, `x5u` and `x5c` are never used to resolve verification keys.
 
@@ -28,7 +28,7 @@ JwToken is a production-ready PHP library for signing, validating and rotating J
 | **Crypto flexibility** | Supports **HS256/384/512** (HMAC) and **RS256/384/512** (RSA), with helpers for swapping keys without downtime. |
 | **Revocation ready** | Inject a `RevocationStoreInterface` implementation to block stolen tokens by their `jti`. |
 | **Telemetry-friendly** | Errors throw specific exceptions that can be mapped to observability pipelines.
-| **Security hardened** | A+ rating (9.8/10), resistant to timing attacks, algorithm confusion, replay attacks, and more. |
+| **Security hardened** | Defenses against timing attacks, algorithm confusion, replay risks and unsafe JOSE header handling. |
 
 ### Supported Algorithms
 
@@ -61,8 +61,8 @@ The following snippet creates a token and validates it against issuer and audien
  }
 
  $jwt = new JwToken($secret, 'HS256');
- $jwt->setExpectedIssuer('https://auth.example.com');
- $jwt->setExpectedAudience('example-api');
+ $jwt->expectedIssuer = 'https://auth.example.com';
+ $jwt->expectedAudience = 'example-api';
  $jwt->setClockSkew(30); // padrão: 10s, máximo: 60s
 
  $payload = [
@@ -88,8 +88,8 @@ Reuse this pattern in controllers or middlewares when decoding user tokens:
 
  ```php
  try {
-     $jwt->setExpectedIssuer('https://auth.example.com');
-     $jwt->setExpectedAudience('example-api');
+     $jwt->expectedIssuer = 'https://auth.example.com';
+     $jwt->expectedAudience = 'example-api';
      $jwt->setClockSkew(60); // máximo permitido
 
      if (! $jwt->validateToken($tokenFromHeader)) {
@@ -294,7 +294,7 @@ This library implements multiple layers of defense against common JWT attacks:
 
 | Protection | Implementation | Prevents |
 | --- | --- | --- |
-| **Algorithm whitelist** | Only `HS256/384/512` and `RS256` allowed | `alg=none` attacks |
+| **Algorithm whitelist** | Only `HS256/384/512` and `RS256/384/512` allowed | `alg=none` attacks |
 | **Strict algorithm matching** | Header `alg` must match configured algorithm | Key confusion attacks (HMAC/RSA mix) |
 | **Constant-time comparison** | `hash_equals()` for HMAC signatures | Timing attacks |
 | **Token size limit** | Max 8,192 bytes | Denial of service |
@@ -486,7 +486,7 @@ $token = $jwt->createToken($payload, 60, ['kid' => 'v2']);
 $jwt->validateToken($token); // true if the signature is consistent
 ```
 
-If the header does not contain `kid` or the `kid` is not found in `setHmacKeys`, the library falls back to the `secretKey` provided in the constructor.
+If the header does not contain `kid`, the library uses the constructor `secretKey`. If a `kid` is present but is not registered, validation is rejected rather than falling back.
 
 ## Usage with RS256 (public/private key)
 
@@ -554,7 +554,7 @@ $token = $jwt->createToken($payload, 60, ['kid' => 'k2']);
 $jwt->validateToken($token); // true if the key pair and kid match
 ```
 
-If the `kid` provided does not exist in `setRsaKeyPaths`, the library falls back to the default `pathPrivateKey`/`pathPublicKey`.
+If the header does not contain `kid`, the library uses the default `pathPrivateKey`/`pathPublicKey`. If a `kid` is present but is not registered, validation is rejected rather than falling back.
 
 #### Practical RSA rotation strategy
 
@@ -596,8 +596,8 @@ $jwt->revocationStore = new InMemoryRevocationStore(['compromised-jti']);
 ### ✅ Setter Methods (REQUIRED)
 ```php
 // ✅ v3.0 (correct):
-$jwt->setExpectedIssuer('https://auth.example.com');
-$jwt->setExpectedAudience('example-api');
+$jwt->expectedIssuer = 'https://auth.example.com';
+$jwt->expectedAudience = 'example-api';
 $jwt->setClockSkew(30); // max 60s (was 300s in v2.x)
 ```
 
