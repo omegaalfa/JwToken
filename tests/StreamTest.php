@@ -1,5 +1,7 @@
 <?php
 
+declare(strict_types=1);
+
 
 use Omegaalfa\Jwtoken\Stream;
 use PHPUnit\Framework\TestCase;
@@ -58,7 +60,7 @@ class StreamTest extends TestCase
         $this->assertTrue($stream->eof());
 
 
-// closing should be a no-op now (no exception)
+        // closing should be a no-op now (no exception)
         $stream->close();
     }
 
@@ -127,10 +129,10 @@ class StreamTest extends TestCase
     {
         $stream = new Stream('php://temp', 'r+');
         $stream->write('EOF test');
-        
+
         $stream->rewind();
         $this->assertFalse($stream->eof());
-        
+
         $stream->getContents();
         $this->assertTrue($stream->eof());
     }
@@ -139,10 +141,10 @@ class StreamTest extends TestCase
     {
         $stream = new Stream('php://temp', 'r+');
         $stream->write("Line 1\nLine 2\nLine 3");
-        
+
         $stream->rewind();
         $lineCount = $stream->countLines();
-        
+
         $this->assertEquals(3, $lineCount);
     }
 
@@ -150,7 +152,7 @@ class StreamTest extends TestCase
     {
         $stream = new Stream('php://temp', 'r+');
         $stream->write("col1,col2,col3\nval1,val2,val3");
-        
+
         $stream->rewind();
         $firstValue = $stream->readLineCsv(0);
         $this->assertEquals('col1', $firstValue);
@@ -159,7 +161,7 @@ class StreamTest extends TestCase
     public function testAttachWithFile(): void
     {
         file_put_contents($this->tempFile, 'Test content');
-        
+
         $stream = new Stream($this->tempFile, 'r');
         $this->assertTrue($stream->isReadable());
         $this->assertEquals('Test content', $stream->getContents());
@@ -169,10 +171,10 @@ class StreamTest extends TestCase
     {
         $resource = fopen('php://temp', 'r+');
         fwrite($resource, 'Resource test');
-        
+
         $stream = new Stream('php://temp', 'r');
         $stream->addResource($resource);
-        
+
         rewind($resource);
         $stream->rewind();
         $this->assertEquals('Resource test', $stream->getContents());
@@ -181,7 +183,7 @@ class StreamTest extends TestCase
     public function testAddResourceThrowsExceptionForInvalidResource(): void
     {
         $stream = new Stream('php://temp', 'r');
-        
+
         $this->expectException(\InvalidArgumentException::class);
         $stream->addResource('not a resource');
     }
@@ -189,7 +191,7 @@ class StreamTest extends TestCase
     public function testAttachThrowsExceptionForInvalidResource(): void
     {
         $stream = new Stream('php://temp', 'r');
-        
+
         $this->expectException(\InvalidArgumentException::class);
         $stream->attach(12345);
     }
@@ -197,7 +199,7 @@ class StreamTest extends TestCase
     public function testSeekThrowsExceptionWhenNotSeekable(): void
     {
         $stream = new Stream('php://output', 'w');
-        
+
         $this->expectException(\RuntimeException::class);
         $stream->seek(0);
     }
@@ -206,7 +208,7 @@ class StreamTest extends TestCase
     {
         $stream = new Stream('php://temp', 'r');
         $stream->close();
-        
+
         $this->expectException(\RuntimeException::class);
         $stream->getSize();
     }
@@ -215,7 +217,7 @@ class StreamTest extends TestCase
     {
         $stream = new Stream('php://temp', 'r');
         $stream->close();
-        
+
         $this->expectException(\RuntimeException::class);
         $stream->tell();
     }
@@ -224,14 +226,14 @@ class StreamTest extends TestCase
     {
         $stream = new Stream('php://temp', 'r');
         $stream->close();
-        
+
         $this->assertNull($stream->getMetadata());
     }
 
     public function testToStringReturnsEmptyForNonReadable(): void
     {
         $stream = new Stream('php://temp', 'w');
-        
+
         $this->assertEquals('', (string)$stream);
     }
 
@@ -240,7 +242,7 @@ class StreamTest extends TestCase
         $stream = new Stream('php://temp', 'r+');
         $stream->write('');
         $stream->rewind();
-        
+
         $result = $stream->readLineCsv();
         $this->assertEquals([], $result);
     }
@@ -251,7 +253,7 @@ class StreamTest extends TestCase
         $content = '0123456789';
         $stream->write($content);
         $stream->rewind();
-        
+
         $chunk = $stream->read(5);
         $this->assertEquals('01234', $chunk);
     }

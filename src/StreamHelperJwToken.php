@@ -2,15 +2,12 @@
 
 declare(strict_types=1);
 
-
 namespace Omegaalfa\Jwtoken;
-
 
 use Psr\Http\Message\StreamInterface;
 
 trait StreamHelperJwToken
 {
-
     /**
      * @param string $file
      *

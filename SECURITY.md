@@ -36,24 +36,28 @@ If you're using an older release, consider upgrading to benefit from security fi
 - Include urgency level or severity classification (e.g., high if unlimited tokens can be forged).
 - Indicate whether the vulnerability affects HMAC and RS256 integrations, especially key rotation routines.
 
-Thank you for helping keep JwToken secure. Together we protect critical authentication flows.# Security Policy
+Thank you for helping keep JwToken secure. Together we protect critical authentication flows.
 
-## Supported Versions
+## Recent defensive audit
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+On 2026-12-02, `src/JwToken.php` was reviewed against the JWS/JWT parsing requirements relevant to RFC 7515:
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+- unsupported or unrecognized `crit` declarations are rejected;
+- `jwk`, `jku`, `x5u` and `x5c` do not influence key resolution;
+- header, payload and signature segments require canonical, unpadded Base64URL;
+- surrounding whitespace, invalid alphabet characters and non-canonical trailing bits are rejected.
 
-## Reporting a Vulnerability
+Regression tests cover these cases in `tests/JwtManagerTest.php`. This was a focused repository code audit, not an independent certification or a full application penetration test.
 
-Use this section to tell people how to report a vulnerability.
+## Verification commands
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Before submitting a security-sensitive change, run:
+
+```bash
+composer test
+composer test-coverage
+composer quality
+composer quality:mutation
+```
+
+The GitHub Actions workflows also run unit tests, static analysis, coverage and dependency review.

@@ -2,14 +2,12 @@
 
 declare(strict_types=1);
 
-
 namespace Omegaalfa\Jwtoken;
 
 use Generator;
 use InvalidArgumentException;
 use Psr\Http\Message\StreamInterface;
 use RuntimeException;
-
 
 /**
  * Class Stream
@@ -18,7 +16,6 @@ use RuntimeException;
  */
 class Stream implements StreamInterface
 {
-
     /**
      * @var resource|null
      */
@@ -120,7 +117,7 @@ class Stream implements StreamInterface
         $this->meta = stream_get_meta_data($this->resource);
         $mode = $this->meta['mode'];
 
-        return array_any($this->modes['readable'], static fn($modePrefix) => str_starts_with($mode, $modePrefix));
+        return array_any($this->modes['readable'], static fn ($modePrefix) => str_starts_with($mode, $modePrefix));
 
     }
 
@@ -229,7 +226,7 @@ class Stream implements StreamInterface
         $meta = stream_get_meta_data($this->resource);
         $mode = $meta['mode'];
 
-        return array_any($this->modes['writable'], static fn($modePrefix) => str_starts_with($mode, $modePrefix));
+        return array_any($this->modes['writable'], static fn ($modePrefix) => str_starts_with($mode, $modePrefix));
 
     }
 

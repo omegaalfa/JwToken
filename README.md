@@ -1,10 +1,10 @@
 # JwToken
 
-![PHP 8.4+](https://img.shields.io/badge/php-8.4%2B-777777?style=flat-square) ![License MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square) ![Security Audit](https://img.shields.io/badge/security-audited-green?style=flat-square) ![RFC 7519](https://img.shields.io/badge/RFC%207519-compliant-blue?style=flat-square)
+![PHP 8.4+](https://img.shields.io/badge/php-8.4%2B-777777?style=flat-square) ![License MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square) ![Security Audit](https://img.shields.io/badge/security-audited-green?style=flat-square) ![RFC 7515/7519](https://img.shields.io/badge/RFC%207515%20%2F%207519-hardened-blue?style=flat-square)
 
 JwToken is a production-ready PHP library for signing, validating and rotating JSON Web Tokens (JWTs) while keeping strict claim checks and clear error handling.
 
-> ✅ **Security audited** – Zero critical/high vulnerabilities | RFC 7519 compliant | Resistant to common JWT attacks
+> ✅ **Security audited** – RFC 7515 parsing controls reviewed, with strict algorithm, header and Base64URL validation. See the scope and limitations below.
 
 ## What's New in version
 
@@ -16,6 +16,8 @@ JwToken is a production-ready PHP library for signing, validating and rotating J
 - ✅ **Timestamp protection**: MAX_TIMESTAMP_OFFSET prevents tokens older than 10 years
 - ✅ **Consistent error messages**: Generic errors prevent information disclosure
 - ✅ **API improvements**: Use `setExpectedIssuer()`, `setExpectedAudience()`, `setClockSkew()` methods
+- ✅ **RFC 7515 hardening**: Unsupported critical headers are rejected and Base64URL segments must be canonical.
+- ✅ **JOSE key-source isolation**: `jwk`, `jku`, `x5u` and `x5c` are never used to resolve verification keys.
 
 
 ## Why use JwToken?
@@ -115,6 +117,18 @@ Reuse this pattern in controllers or middlewares when decoding user tokens:
 | `aud` | Audience; matches `expectedAudience`. |
 | `jti` | JWT ID; auto-generated if missing and used for revocation. |
 | `kid` | Key ID; identifies which key signed the token (alphanumeric, 1-64 chars). |
+
+## JOSE header and Base64URL validation
+
+`validateToken()` applies strict checks before signature verification:
+
+- `alg` must be present, must not be `none`, and must exactly match the algorithm configured in the `JwToken` instance.
+- `typ` must be `JWT`.
+- If `crit` is present, it must be a non-empty list of understood critical parameters. This library currently supports no critical extensions, so tokens declaring `crit` are rejected, including `crit: []` and `crit: ["b64"]`.
+- Key selection uses only the configured local secret/key paths and the validated `kid`. Header parameters `jwk`, `jku`, `x5u` and `x5c` are not fetched, parsed or trusted.
+- Header, payload and signature segments accept only unpadded Base64URL (`A-Z`, `a-z`, `0-9`, `-`, `_`). Whitespace, `+`, `/`, `=` and non-canonical trailing bits are rejected.
+
+`decodeToken()` only decodes the payload. It does not authenticate a token; always call `validateToken()` first.
 
 ### Temporal Claim Validation
 
@@ -247,37 +261,22 @@ Every token receives a `jti` (JWT ID) when none is supplied. The `jti` must be a
 
 Use a persistent store (Redis, database) in production. Always revoke a token immediately when you suspect credential theft.
 
-## Security audit & compliance
+## Security audit and compliance scope
 
-This library has undergone comprehensive security analysis and achieved an **A+ security rating (9.8/10)**:
+A defensive source audit was performed on `src/JwToken.php` on **2026-12-02**, focused exclusively on the JWS/JWT handling requirements relevant to RFC 7515 §4.1.11 and strict Base64URL parsing.
 
-| Category | Score | Status |
-| --- | --- | --- |
-| **RFC 7519 Compliance** | ✅ 9.5/10 | 95% compliance with JWT standard |
-| **Cryptography** | ✅ 10/10 | Secure HMAC & RSA implementation |
-| **Attack Prevention** | ✅ 10/10 | Resistant to all common JWT attacks |
-| **Code Quality** | ✅ 10/10 | Strict types, validated inputs |
-| **Overall Rating** | **A+ (9.8/10)** | Production-ready security |
+The audit verified and covered:
 
-### Verified protections against:
+- rejection of unsupported or unrecognized `crit` parameters;
+- isolation from embedded or remote key parameters (`jwk`, `jku`, `x5u`, `x5c`);
+- canonical, unpadded Base64URL validation for header, payload and signature segments;
+- rejection of `alg=none`, algorithm-family confusion and non-matching configured algorithms;
+- constant-time HMAC comparison and strict RSA verification results;
+- regression tests for the critical-header, non-canonical encoding and surrounding-whitespace cases.
 
-- ✅ `alg=none` bypass attack
-- ✅ Key confusion attacks (HMAC/RSA)
-- ✅ Timing attacks (constant-time comparison)
-- ✅ Token forgery & signature stripping
-- ✅ Algorithm downgrade attacks
-- ✅ Replay attacks (temporal validation)
-- ✅ Token substitution (iss/aud enforcement)
-- ✅ Base64 encoding manipulation
-- ✅ JSON injection
-- ✅ DoS via oversized tokens
+This is a repository-level code audit, not an external certification or a guarantee that an application integrating the library is secure. Applications must still protect secrets, configure issuer/audience validation, enforce authorization and keep dependencies updated.
 
-**Last audit:** December 2025 | **Vulnerabilities found:** 0 Critical, 0 High, 0 Medium
-
-> 📖 **Security Documentation:**
-> - [SECURITY_CERTIFICATE.md](SECURITY_CERTIFICATE.md) - Official A+ (9.8/10) security certificate
-> - [SECURITY_BEST_PRACTICES.md](SECURITY_BEST_PRACTICES.md) - Complete deployment guide
-> - [SECURITY.md](SECURITY.md) - Vulnerability reporting policy
+See [SECURITY_BEST_PRACTICES.md](SECURITY_BEST_PRACTICES.md), [SECURITY.md](SECURITY.md) and the test/quality commands below for the operational controls used by the project.
 
 ## Security best practices
 
@@ -303,6 +302,8 @@ This library implements multiple layers of defense against common JWT attacks:
 | **Token age validation** | Tokens with `iat` older than 10 years rejected | Long-lived token abuse |
 | **Mandatory claims** | `iss`/`aud` required when configured | Insufficient validation bypass |
 | **Base64url strict** | Proper padding and validation | Encoding manipulation |
+| **Critical header rejection** | Rejects unsupported `crit` declarations | Unrecognized JOSE extension handling |
+| **Configured key sources only** | Uses local configured keys and validated `kid` | `jwk`/`jku`/`x5u`/`x5c` key injection |
 
 #### Configuring clock skew safely
 
@@ -325,6 +326,23 @@ $payload = [
 
 $token = $jwt->createToken($payload);
 ```
+
+## Development and verification
+
+The project requires PHP 8.4+ and provides Composer scripts for the complete verification workflow:
+
+```bash
+composer install
+composer test              # PHPUnit without coverage
+composer test-coverage     # PHPUnit plus HTML/text coverage
+composer quality:stan      # PHPStan
+composer quality:cs        # PHP CS Fixer check
+composer quality:fix       # Apply CS Fixer changes
+composer quality:mutation  # Infection mutation testing
+composer quality            # Static analysis plus coding standards
+```
+
+The GitHub Actions workflows run dependency installation, static analysis, unit tests, coverage and dependency review on pull requests and pushes to the main branches.
  ```bash
  expose_php=0
  display_errors=0

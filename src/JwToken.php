@@ -3,13 +3,13 @@
 
 declare(strict_types=1);
 
-
 namespace Omegaalfa\Jwtoken;
 
 use InvalidArgumentException;
 use JsonException;
 use OpenSSLAsymmetricKey;
 use Random\RandomException;
+
 use function openssl_sign;
 use function openssl_verify;
 
@@ -111,21 +111,20 @@ class JwToken
         string $algorithm = 'HS256',
         string $pathPrivateKey = '',
         string $pathPublicKey = '',
-    )
-    {
+    ) {
         $this->algorithm = strtoupper($algorithm);
-        
+
         // Determine algorithm family for key confusion protection
         if (in_array($this->algorithm, ['HS256', 'HS384', 'HS512'], true)) {
             $this->algorithmFamily = 'HMAC';
-            
+
             // Prevent using RSA keys as HMAC secrets
-            if (str_contains($secretKey, 'BEGIN PUBLIC KEY') || 
+            if (str_contains($secretKey, 'BEGIN PUBLIC KEY') ||
                 str_contains($secretKey, 'BEGIN RSA PUBLIC KEY') ||
                 str_contains($secretKey, 'BEGIN PRIVATE KEY')) {
                 throw new InvalidArgumentException('Cannot use RSA/PEM key as HMAC secret.');
             }
-            
+
             // Enforce minimum secret length for HMAC
             if (strlen($secretKey) < 32) {
                 throw new InvalidArgumentException('HMAC secret must be at least 32 bytes long.');
@@ -133,7 +132,7 @@ class JwToken
         } else {
             $this->algorithmFamily = 'RSA';
         }
-        
+
         $this->secretKey = $secretKey;
         $this->pathPrivateKey = $pathPrivateKey;
         $this->pathPublicKey = $pathPublicKey;
@@ -151,7 +150,7 @@ class JwToken
         if ($normalizedAlg === 'none' || $normalizedAlg === '') {
             throw new InvalidArgumentException('Algorithm "none" is forbidden for security reasons.');
         }
-        
+
         if (!in_array($this->algorithm, self::ALLOWED_ALGORITHMS, true)) {
             throw new InvalidArgumentException('Unsupported JWT algorithm.');
         }
@@ -218,6 +217,47 @@ class JwToken
     }
 
     /**
+     * @param string $claim
+     * @param int $timestamp
+     * @return void
+     */
+    private function validateTimestamp(string $claim, int $timestamp): void
+    {
+        $now = time();
+
+        if ($timestamp > $now + self::MAX_TIMESTAMP_OFFSET) {
+            throw new InvalidArgumentException("$claim timestamp is too far in the future.");
+        }
+
+        if ($timestamp < 946684800) { // 2000-01-01 00:00:00 UTC
+            throw new InvalidArgumentException("$claim timestamp is invalid.");
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $payloadArray
+     * @param string $claim
+     * @param int|null $defaultValue
+     * @return void
+     */
+    private function ensureTimestampClaim(array &$payloadArray, string $claim, ?int $defaultValue): void
+    {
+        if (!isset($payloadArray[$claim])) {
+            if ($defaultValue !== null) {
+                $payloadArray[$claim] = $defaultValue;
+            } else {
+                return; // Optional claim, not set
+            }
+        }
+
+        if (!is_int($payloadArray[$claim])) {
+            throw new InvalidArgumentException("$claim claim must be an integer timestamp.");
+        }
+
+        $this->validateTimestamp($claim, $payloadArray[$claim]);
+    }
+
+    /**
      * @param mixed $payload
      * @param int $minutes
      * @param array<string, string> $options
@@ -228,81 +268,26 @@ class JwToken
     public function createToken(mixed $payload, int $minutes = 120, array $options = []): string
     {
         // SECURITY: Validate expiration time bounds (max 10 years)
-        $maxMinutes = self::MAX_TIMESTAMP_OFFSET / 60; // ~5,256,000 minutes
+        $maxMinutes = self::MAX_TIMESTAMP_OFFSET / 60;
         if ($minutes < 1 || $minutes > $maxMinutes) {
-            throw new InvalidArgumentException("Token expiration must be between 1 and {$maxMinutes} minutes.");
+            throw new InvalidArgumentException("Token expiration must be between 1 and $maxMinutes minutes.");
         }
-        
+
         $payloadArray = $this->normalizePayload($payload);
 
-        // SECURITY: Validate or set exp with bounds checking
-        if (!isset($payloadArray['exp'])) {
-            $payloadArray['exp'] = time() + (60 * $minutes);
-        } else {
-            // If exp was manually provided, validate bounds (but allow past dates for testing)
-            if (!is_int($payloadArray['exp'])) {
-                throw new InvalidArgumentException('exp claim must be an integer timestamp.');
-            }
-            
-            $now = time();
-            // SECURITY: Only reject timestamps that are clearly invalid (integer overflow protection)
-            if ($payloadArray['exp'] > $now + self::MAX_TIMESTAMP_OFFSET) {
-                throw new InvalidArgumentException('exp timestamp is too far in the future.');
-            }
-            
-            // SECURITY: Reject timestamps before year 2000 (likely errors)
-            if ($payloadArray['exp'] < 946684800) { // 2000-01-01 00:00:00 UTC
-                throw new InvalidArgumentException('exp timestamp is invalid.');
-            }
-        }
-        
-        // SECURITY: Validate or add iat with bounds checking
-        if (!isset($payloadArray['iat'])) {
-            $payloadArray['iat'] = time();
-        } else {
-            // If iat was manually provided, validate bounds
-            if (!is_int($payloadArray['iat'])) {
-                throw new InvalidArgumentException('iat claim must be an integer timestamp.');
-            }
-            
-            $now = time();
-            // SECURITY: Reject timestamps that are clearly invalid
-            if ($payloadArray['iat'] > $now + self::MAX_TIMESTAMP_OFFSET) {
-                throw new InvalidArgumentException('iat timestamp is too far in the future.');
-            }
-            
-            // SECURITY: Reject timestamps before year 2000 (likely errors)
-            if ($payloadArray['iat'] < 946684800) {
-                throw new InvalidArgumentException('iat timestamp is invalid.');
-            }
-        }
-        
-        // SECURITY: Validate nbf if provided
-        if (isset($payloadArray['nbf'])) {
-            if (!is_int($payloadArray['nbf'])) {
-                throw new InvalidArgumentException('nbf claim must be an integer timestamp.');
-            }
-            
-            $now = time();
-            // SECURITY: Reject timestamps that are clearly invalid
-            if ($payloadArray['nbf'] > $now + self::MAX_TIMESTAMP_OFFSET) {
-                throw new InvalidArgumentException('nbf timestamp is too far in the future.');
-            }
-            
-            // SECURITY: Reject timestamps before year 2000 (likely errors)
-            if ($payloadArray['nbf'] < 946684800) {
-                throw new InvalidArgumentException('nbf timestamp is invalid.');
-            }
-        }
+        // SECURITY: Validate or set timestamp claims with bounds checking
+        $this->ensureTimestampClaim($payloadArray, 'exp', time() + (60 * $minutes));
+        $this->ensureTimestampClaim($payloadArray, 'iat', time());
+        $this->ensureTimestampClaim($payloadArray, 'nbf', null); // Optional
+
+        // SECURITY: Warn if nbf > iat (token created but not valid yet)
+        $payloadArray = $this->getPayloadArray($payloadArray);
 
         // SECURITY: Validate or generate jti
-        if (!isset($payloadArray['jti'])) {
-            $payloadArray['jti'] = bin2hex(random_bytes(16));
-        } else {
-            // Validate manually provided jti
-            if (!is_string($payloadArray['jti']) || strlen($payloadArray['jti']) < 16 || strlen($payloadArray['jti']) > 128) {
-                throw new InvalidArgumentException('jti must be a string between 16 and 128 characters.');
-            }
+        $payloadArray['jti'] ??= bin2hex(random_bytes(16));
+
+        if (!is_string($payloadArray['jti']) || strlen($payloadArray['jti']) < 16 || strlen($payloadArray['jti']) > 128) {
+            throw new InvalidArgumentException('jti must be a string between 16 and 128 characters.');
         }
 
         $header = [
@@ -313,22 +298,19 @@ class JwToken
         // SECURITY: Validate kid format and existence before adding to header
         if (isset($options['kid'])) {
             $kid = $options['kid'];
-            
-            // Validate kid format
+
             if (!preg_match(self::KID_PATTERN, $kid)) {
                 throw new InvalidArgumentException('Invalid kid format. Only alphanumeric, dash, and underscore allowed (max 64 chars).');
             }
-            
-            // For HMAC, verify kid exists in hmacKeys
+
             if ($this->algorithmFamily === 'HMAC' && !isset($this->hmacKeys[$kid])) {
                 throw new InvalidArgumentException('Unknown kid for HMAC algorithm.');
             }
-            
-            // For RSA, verify kid exists in rsaPrivateKeyPaths
+
             if ($this->algorithmFamily === 'RSA' && !isset($this->rsaPrivateKeyPaths[$kid])) {
                 throw new InvalidArgumentException('Unknown kid for RSA algorithm.');
             }
-            
+
             $header['kid'] = $kid;
         }
 
@@ -356,7 +338,7 @@ class JwToken
         foreach ($payloadArray as $key => $value) {
             $key = (string)$key;
             if (!is_int($value) && in_array($key, ['exp', 'iat', 'nbf'], true)) {
-                throw new InvalidArgumentException("Claim {$key} must be an integer timestamp.");
+                throw new InvalidArgumentException("Claim $key must be an integer timestamp.");
             }
             $normalized[$key] = $value;
         }
@@ -444,11 +426,11 @@ class JwToken
             if (!preg_match(self::KID_PATTERN, $kid)) {
                 throw new JsonException('Authentication configuration error.');
             }
-            
+
             if (!isset($this->rsaPrivateKeyPaths[$kid])) {
                 throw new JsonException('Authentication configuration error.');
             }
-            
+
             $pem = $this->readFile($this->rsaPrivateKeyPaths[$kid]);
             $privateKey = openssl_pkey_get_private($pem);
             if ($privateKey === false) {
@@ -476,27 +458,69 @@ class JwToken
     /**
      * @param string $data
      * @return string
-     * @throws JsonException
      */
     private function baseDecode(string $data): string
     {
-        // Validate base64url characters
-        if (!preg_match('/^[A-Za-z0-9_-]*$/', $data)) {
-            throw new JsonException('Invalid base64url characters detected.');
+        if ($data === '' || strlen($data) % 4 === 1) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
-        
+
+        if (!preg_match('/^[A-Za-z0-9_-]+$/', $data)) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
         $base64 = strtr($data, '-_', '+/');
-        
+
         // Correct padding calculation
         $padLength = (4 - (strlen($base64) % 4)) % 4;
         $base64Padded = $base64 . str_repeat('=', $padLength);
 
         $decoded = base64_decode($base64Padded, true);
         if ($decoded === false) {
-            throw new JsonException('Failed to decode base64-url encoded data.');
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        $canonical = rtrim(strtr(base64_encode($decoded), '+/', '-_'), '=');
+        if ($canonical !== $data) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
 
         return $decoded;
+    }
+
+    /**
+     * @param array<string, mixed> $header
+     *
+     * @return void
+     */
+    private function validateCriticalHeaders(array $header): void
+    {
+        if (!array_key_exists('crit', $header)) {
+            return;
+        }
+
+        $crit = $header['crit'];
+        if (!is_array($crit) || !array_is_list($crit) || $crit === []) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        foreach ($crit as $name) {
+            if (
+                !is_string($name) ||
+                $name === '' ||
+                isset($seen[$name]) ||
+                !array_key_exists($name, $header)
+            ) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+
+            $seen[$name] = true;
+
+            // No critical extension parameters are supported by this library.
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
     }
 
     /**
@@ -513,11 +537,11 @@ class JwToken
             if (!preg_match(self::KID_PATTERN, $kid)) {
                 throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
             }
-            
+
             if (isset($this->hmacKeys[$kid])) {
                 return $this->hmacKeys[$kid];
             }
-            
+
             // SECURITY: Fail if kid is specified but not found (don't fallback to default)
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
@@ -539,11 +563,11 @@ class JwToken
             if (!preg_match(self::KID_PATTERN, $kid)) {
                 throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
             }
-            
+
             if (isset($this->rsaPublicKeyPaths[$kid])) {
                 return $this->rsaPublicKeyPaths[$kid];
             }
-            
+
             // SECURITY: Fail if kid is specified but not found
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
@@ -567,9 +591,10 @@ class JwToken
      */
     public function validateToken(string $token): bool
     {
-        // SECURITY: Trim whitespace before length check to prevent bypass
-        $token = trim($token);
-        
+        if ($token === '' || $token !== trim($token)) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
         if (strlen($token) > self::MAX_TOKEN_LENGTH) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
@@ -591,24 +616,26 @@ class JwToken
             throw new JsonException('Invalid JWT header.');
         }
 
+        $this->validateCriticalHeaders($headerDecoded);
+
         // SECURITY: Explicit validation against alg=none
         $headerAlg = $headerDecoded['alg'] ?? null;
         if (!is_string($headerAlg)) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
-        
-        if (strtolower($headerAlg) === 'none' || $headerAlg === '') {
+
+        if ($headerAlg === '' || strtolower($headerAlg) === 'none') {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
 
         // SECURITY: Validate algorithm family matches (prevent key confusion)
         $isHeaderHmac = isset(self::HMAC_ALGO_MAP[$headerAlg]);
         $isHeaderRsa = isset(self::RSA_ALGO_MAP[$headerAlg]);
-        
+
         if ($this->algorithmFamily === 'HMAC' && !$isHeaderHmac) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
-        
+
         if ($this->algorithmFamily === 'RSA' && !$isHeaderRsa) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
@@ -616,17 +643,17 @@ class JwToken
         if ($headerAlg !== $this->algorithm) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
-        
+
         // SECURITY: Validate typ header to prevent token type confusion
         $typ = $headerDecoded['typ'] ?? null;
         if ($typ !== 'JWT') {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
-        
+
         $payload = $this->decodePayload($base64UrlPayload);
 
         $signature = $this->baseDecode($base64UrlSignature);
-        
+
         // SECURITY: Validate decoded signature is not empty
         if (empty($signature)) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
@@ -641,12 +668,12 @@ class JwToken
             // SECURITY FIX: Properly handle openssl_verify return values
             // Returns: 1 (valid), 0 (invalid), -1 (error)
             $verifyResult = openssl_verify($data, $signature, $publicKey, $opensslAlgo);
-            
+
             if ($verifyResult === -1) {
                 // OpenSSL error - always reject
                 throw new JsonException('Signature verification failed.');
             }
-            
+
             if ($verifyResult !== 1) {
                 return false;
             }
@@ -689,12 +716,10 @@ class JwToken
     private function validatePayloadClaims(array $payload): bool
     {
         // SECURITY FIX: Check revocation FIRST to prevent race conditions
-        if ($this->revocationStore !== null && isset($payload['jti']) && is_string($payload['jti'])) {
-            if ($this->revocationStore->isRevoked($payload['jti'])) {
-                return false; // Fail fast for revoked tokens
-            }
+        if ($this->revocationStore !== null && isset($payload['jti']) && is_string($payload['jti']) && $this->revocationStore->isRevoked($payload['jti'])) {
+            return false; // Fail fast for revoked tokens
         }
-        
+
         $now = time();
 
         // SECURITY FIX: Validate exp with upper bound to prevent integer overflow
@@ -703,7 +728,7 @@ class JwToken
             if ($payload['exp'] > $now + self::MAX_TIMESTAMP_OFFSET) {
                 return false;
             }
-            
+
             if ($payload['exp'] < $now - $this->clockSkew) {
                 return false;
             }
@@ -715,7 +740,7 @@ class JwToken
             if ($payload['nbf'] > $now + self::MAX_TIMESTAMP_OFFSET) {
                 return false;
             }
-            
+
             if ($payload['nbf'] > $now + $this->clockSkew) {
                 return false;
             }
@@ -776,5 +801,25 @@ class JwToken
         [, $base64UrlPayload,] = $parts;
 
         return $this->decodePayload($base64UrlPayload);
+    }
+
+    /**
+     * @param array<string, mixed> $payloadArray
+     * @return array<string, mixed>
+     */
+    private function getPayloadArray(array $payloadArray): array
+    {
+        if (isset($payloadArray['nbf'], $payloadArray['iat']) && $payloadArray['nbf'] > $payloadArray['iat']) {
+            $delaySeconds = $payloadArray['nbf'] - $payloadArray['iat'];
+            $delayHours = round($delaySeconds / 3600, 1);
+
+            error_log(sprintf(
+                '[JWT Info] Token created with deferred activation (nbf > iat by %s seconds / ~%s hours). ' .
+                'Token will not be valid until nbf timestamp. This is a legitimate use case for scheduled access.',
+                $delaySeconds,
+                $delayHours
+            ));
+        }
+        return $payloadArray;
     }
 }

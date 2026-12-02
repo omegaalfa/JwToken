@@ -8,4 +8,3 @@ interface RevocationStoreInterface
 {
     public function isRevoked(string $jti): bool;
 }
-

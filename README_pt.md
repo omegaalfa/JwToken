@@ -1,10 +1,10 @@
 # JwToken
 
-![PHP 8.4+](https://img.shields.io/badge/php-8.4%2B-777777?style=flat-square) ![Licença MIT](https://img.shields.io/badge/licença-MIT-blue?style=flat-square) ![Auditoria de Segurança](https://img.shields.io/badge/segurança-auditada-green?style=flat-square) ![RFC 7519](https://img.shields.io/badge/RFC%207519-compatível-blue?style=flat-square)
+![PHP 8.4+](https://img.shields.io/badge/php-8.4%2B-777777?style=flat-square) ![Licença MIT](https://img.shields.io/badge/licença-MIT-blue?style=flat-square) ![Auditoria de Segurança](https://img.shields.io/badge/segurança-auditada-green?style=flat-square) ![RFC 7515/7519](https://img.shields.io/badge/RFC%207515%20%2F%207519-endurecido-blue?style=flat-square)
 
 JwToken é uma biblioteca PHP pronta para produção que assina, valida e rotaciona tokens JWT com validações rigorosas de claims e tratamento claro dos erros.
 
-> ✅ **Auditoria de segurança aprovada** – Zero vulnerabilidades críticas/altas | Compatível com RFC 7519 | Resistente a ataques comuns de JWT
+> ✅ **Auditoria de segurança realizada** – Parsing JWS/JWT revisado contra RFC 7515, com validação estrita de algoritmo, headers e Base64URL.
 
 ## Por que usar o JwToken?
 
@@ -36,7 +36,7 @@ Este trecho gera um token, define o `kid` opcional e valida `issuer`/`audience`.
  $jwt = new JwToken($secret, 'HS256');
  $jwt->expectedIssuer = 'https://auth.example.com';
  $jwt->expectedAudience = 'example-api';
- $jwt->clockSkewSeconds = 45;
+ $jwt->setClockSkew(45);
 
  $payload = [
      'sub' => 'usuario-123',
@@ -63,7 +63,7 @@ Utilize este bloco em middlewares para uniformizar checagens de token e autoriza
  try {
      $jwt->expectedIssuer = 'https://auth.example.com';
      $jwt->expectedAudience = 'example-api';
-     $jwt->clockSkewSeconds = 60;
+     $jwt->setClockSkew(60);
 
      if (! $jwt->validateToken($tokenDoCabecalho)) {
          throw new RuntimeException('Token inválido');
@@ -84,10 +84,22 @@ Utilize este bloco em middlewares para uniformizar checagens de token e autoriza
  | --- | --- |
 | `exp` | Data de expiração; tokens não são aceitos após esse timestamp. |
 | `nbf` | Not before; impede uso antecipado. |
-| `iat` | Issued-at; combine com `clockSkewSeconds` para drift. |
+| `iat` | Issued-at; combine com `setClockSkew()` para drift. |
 | `iss` | Issuer; precisa casar com `expectedIssuer`. |
 | `aud` | Audience; precisa casar com `expectedAudience`. |
 | `jti` | JWT ID; gerado quando ausente e usado para revogação. |
+
+## Validação do header JOSE e Base64URL
+
+`validateToken()` aplica controles estritos antes de verificar a assinatura:
+
+- `alg` deve existir, nunca pode ser `none` e deve coincidir exatamente com o algoritmo configurado.
+- `typ` deve ser `JWT`.
+- Se `crit` estiver presente, deve ser uma lista não vazia de parâmetros críticos compreendidos. A biblioteca atualmente não implementa extensões críticas; por isso rejeita `crit: []`, `crit: ["b64"]` e declarações semelhantes, mesmo quando o parâmetro está presente no header.
+- A resolução de chaves usa somente o segredo/caminhos locais configurados e o `kid` validado. `jwk`, `jku`, `x5u` e `x5c` não são buscados, processados nem confiados.
+- Header, payload e assinatura aceitam apenas Base64URL sem padding (`A-Z`, `a-z`, `0-9`, `-`, `_`). Espaços, `+`, `/`, `=` e bits finais não canônicos são rejeitados.
+
+`decodeToken()` apenas decodifica o payload. Ele não autentica o token; sempre chame `validateToken()` antes.
 
 ## Rotação de chaves HMAC (`kid`)
 
@@ -185,31 +197,20 @@ Toda geração garante `jti` e, se um revocation store estiver configurado, ela 
 
 Substitua `InMemory` por Redis ou banco de dados em produção. Revogue tokens assim que detectar vazamentos.
 
-## Auditoria de segurança & conformidade
+## Auditoria de segurança e escopo de conformidade
 
-Esta biblioteca passou por análise de segurança abrangente e obteve nota máxima:
+Foi realizada uma auditoria defensiva do código-fonte de `src/JwToken.php` em **02/12/2026**, focada nos requisitos de processamento JWS/JWT relevantes à RFC 7515 §4.1.11 e à canonicalidade de Base64URL.
 
-| Categoria | Nota | Status |
-| --- | --- | --- |
-| **Conformidade RFC 7519** | ✅ 10/10 | Totalmente compatível com padrão JWT |
-| **Criptografia** | ✅ 10/10 | Implementação segura de HMAC & RSA |
-| **Prevenção de Ataques** | ✅ 10/10 | Resistente a todos os ataques comuns de JWT |
-| **Qualidade de Código** | ✅ 10/10 | Strict types, validações rigorosas |
+A auditoria verificou:
 
-### Proteções verificadas contra:
+- rejeição de declarações `crit` não suportadas ou não compreendidas;
+- isolamento contra parâmetros de chave embutidos ou remotos (`jwk`, `jku`, `x5u`, `x5c`);
+- validação canônica e sem padding dos segmentos Base64URL;
+- rejeição de `alg=none`, confusão entre famílias HMAC/RSA e algoritmos divergentes;
+- comparação HMAC em tempo constante e tratamento estrito do resultado RSA;
+- testes de regressão para headers críticos, encoding não canônico e espaços externos.
 
-- ✅ Ataque de bypass `alg=none`
-- ✅ Ataques de confusão de chaves (HMAC/RSA)
-- ✅ Ataques de timing (comparação em tempo constante)
-- ✅ Falsificação de tokens & remoção de assinatura
-- ✅ Ataques de downgrade de algoritmo
-- ✅ Ataques de replay (validação temporal)
-- ✅ Substituição de tokens (validação iss/aud)
-- ✅ Manipulação de encoding Base64
-- ✅ Injeção JSON
-- ✅ DoS via tokens gigantes
-
-**Última auditoria:** Dezembro 2025 | **Vulnerabilidades encontradas:** 0 Críticas, 0 Altas, 0 Médias
+Esta é uma auditoria de código no repositório, não uma certificação externa nem uma garantia de segurança para aplicações integradoras. A aplicação ainda deve proteger segredos, configurar `issuer`/`audience`, aplicar autorização e manter dependências atualizadas.
 
 ## Boas práticas de segurança
 
@@ -231,7 +232,7 @@ Esta biblioteca implementa múltiplas camadas de defesa contra ataques comuns a 
 | **Validação estrita de algoritmo** | `alg` do header deve coincidir com configuração | Ataques de confusão de chaves (HMAC/RSA) |
 | **Comparação em tempo constante** | `hash_equals()` para assinaturas HMAC | Ataques de timing |
 | **Limite de tamanho** | Máximo de 8.192 bytes | Negação de serviço |
-| **Proteção de clock skew** | Configurável via `setClockSkew()` (máx 300s) | Replay attacks com manipulação de relógio |
+| **Proteção de clock skew** | Configurável via `setClockSkew()` (máx 60s) | Replay attacks com manipulação de relógio |
 | **Validação de idade** | Tokens com `iat` > 1 ano são rejeitados | Abuso de tokens antigos |
 | **Claims obrigatórios** | `iss`/`aud` exigidos quando configurados | Bypass por validação insuficiente |
 | **Base64url estrito** | Padding e validação adequados | Manipulação de encoding |
@@ -239,7 +240,7 @@ Esta biblioteca implementa múltiplas camadas de defesa contra ataques comuns a 
 #### Configurando clock skew com segurança
 
 ```php
-// Padrão é 60 segundos, máximo permitido é 300 (5 minutos)
+// Padrão é 10 segundos, máximo permitido é 60 segundos
 $jwt->setClockSkew(30); // Recomendado para produção
 ```
 
@@ -257,6 +258,23 @@ $jwt->setMaxTokenAge(86400 * 30); // 30 dias no máximo
  session.cookie_httponly=1
  open_basedir=/app:/tmp
  ```
+
+## Desenvolvimento e verificação
+
+O projeto requer PHP 8.4+ e disponibiliza scripts Composer para a verificação completa:
+
+```bash
+composer install
+composer test              # PHPUnit sem cobertura
+composer test-coverage     # PHPUnit com cobertura HTML/texto
+composer quality:stan      # PHPStan
+composer quality:cs       # Verificação do PHP CS Fixer
+composer quality:fix      # Aplicação do PHP CS Fixer
+composer quality:mutation # Testes de mutação com Infection
+composer quality           # Análise estática e padrões de código
+```
+
+Os workflows do GitHub Actions executam instalação de dependências, análise estática, testes, cobertura e revisão de dependências em pull requests e pushes nas branches principais.
  
 # JwToken
 
