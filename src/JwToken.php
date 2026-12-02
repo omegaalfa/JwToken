@@ -399,7 +399,11 @@ class JwToken
             return $signature;
         }
 
-        $headerDecoded = json_decode($this->baseDecode($base64UrlHeader), true, 512, JSON_THROW_ON_ERROR);
+        try {
+            $headerDecoded = json_decode($this->baseDecode($base64UrlHeader), true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+        }
         if (!is_array($headerDecoded)) {
             throw new JsonException('Invalid JWT header.');
         }
@@ -611,7 +615,11 @@ class JwToken
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
 
-        $headerDecoded = json_decode($this->baseDecode($base64UrlHeader), true, 512, JSON_THROW_ON_ERROR);
+        try {
+            $headerDecoded = json_decode($this->baseDecode($base64UrlHeader), true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+        }
         if (!is_array($headerDecoded)) {
             throw new JsonException('Invalid JWT header.');
         }
@@ -650,7 +658,11 @@ class JwToken
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
 
-        $payload = $this->decodePayload($base64UrlPayload);
+        try {
+            $payload = $this->decodePayload($base64UrlPayload);
+        } catch (JsonException $exception) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+        }
 
         $signature = $this->baseDecode($base64UrlSignature);
 
@@ -671,14 +683,18 @@ class JwToken
 
             if ($verifyResult === -1) {
                 // OpenSSL error - always reject
-                throw new JsonException('Signature verification failed.');
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
             }
 
             if ($verifyResult !== 1) {
                 return false;
             }
         } else {
-            $expectedSignature = $this->generateSignature($base64UrlHeader, $base64UrlPayload);
+            try {
+                $expectedSignature = $this->generateSignature($base64UrlHeader, $base64UrlPayload);
+            } catch (JsonException $exception) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+            }
 
             if (!hash_equals($expectedSignature, $signature)) {
                 return false;
@@ -723,6 +739,10 @@ class JwToken
         $now = time();
 
         // SECURITY FIX: Validate exp with upper bound to prevent integer overflow
+        if (array_key_exists('exp', $payload) && !is_int($payload['exp'])) {
+            return false;
+        }
+
         if (isset($payload['exp']) && is_int($payload['exp'])) {
             // Prevent integer overflow: reject timestamps too far in the future
             if ($payload['exp'] > $now + self::MAX_TIMESTAMP_OFFSET) {
@@ -735,6 +755,10 @@ class JwToken
         }
 
         // SECURITY FIX: Validate nbf with upper bound
+        if (array_key_exists('nbf', $payload) && !is_int($payload['nbf'])) {
+            return false;
+        }
+
         if (isset($payload['nbf']) && is_int($payload['nbf'])) {
             // Prevent integer overflow
             if ($payload['nbf'] > $now + self::MAX_TIMESTAMP_OFFSET) {
@@ -747,6 +771,10 @@ class JwToken
         }
 
         // SECURITY FIX: Validate iat with bounds
+        if (array_key_exists('iat', $payload) && !is_int($payload['iat'])) {
+            return false;
+        }
+
         if (isset($payload['iat']) && is_int($payload['iat'])) {
             // Reject tokens that are too old
             if ($payload['iat'] < $now - $this->maxTokenAge) {
