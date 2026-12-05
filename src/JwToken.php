@@ -27,6 +27,17 @@ class JwToken
     ];
 
     /**
+     * RFC 7518 requires HMAC keys to be at least as large as the hash output.
+     *
+     * @var array<string, int>
+     */
+    private const array HMAC_MIN_KEY_BYTES = [
+        'HS256' => 32,
+        'HS384' => 48,
+        'HS512' => 64,
+    ];
+
+    /**
      * @var array<string, int>
      */
     private const array RSA_ALGO_MAP = [
@@ -35,7 +46,57 @@ class JwToken
         'RS512' => OPENSSL_ALGO_SHA512,
     ];
 
-    private const array ALLOWED_ALGORITHMS = ['HS256', 'HS384', 'HS512', 'RS256', 'RS384', 'RS512'];
+    /**
+     * @var array<string, array{hash: int, saltLength: int}>
+     */
+    private const array RSA_PSS_ALGO_MAP = [
+        'PS256' => ['hash' => OPENSSL_ALGO_SHA256, 'saltLength' => 32],
+        'PS384' => ['hash' => OPENSSL_ALGO_SHA384, 'saltLength' => 48],
+        'PS512' => ['hash' => OPENSSL_ALGO_SHA512, 'saltLength' => 64],
+    ];
+
+    private const string ED25519_ALGORITHM = 'Ed25519';
+    private const string ED448_ALGORITHM = 'Ed448';
+    private const string EDDSA_ALGORITHM = 'EdDSA';
+    private const string P256_ORDER_HEX = 'FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551';
+    private const string SECP256K1_ORDER_HEX = 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141';
+    private const string P384_ORDER_HEX = 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFC7634D81F4372DDF581A0DB248B0A77AECEC196ACCC52973';
+    private const string P521_ORDER_HEX = '01FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA51868783BF2F966B7FCC0148F709A5D03BB5C9B8899C47AEBB6FB71E91386409';
+    /**
+     * @var array<string, array{hash: int, curve: string, componentBytes: int, signatureBytes: int, orderHex: string}>
+     */
+    private const array EC_ALGO_MAP = [
+        'ES256' => [
+            'hash' => OPENSSL_ALGO_SHA256,
+            'curve' => 'prime256v1',
+            'componentBytes' => 32,
+            'signatureBytes' => 64,
+            'orderHex' => self::P256_ORDER_HEX,
+        ],
+        'ES256K' => [
+            'hash' => OPENSSL_ALGO_SHA256,
+            'curve' => 'secp256k1',
+            'componentBytes' => 32,
+            'signatureBytes' => 64,
+            'orderHex' => self::SECP256K1_ORDER_HEX,
+        ],
+        'ES384' => [
+            'hash' => OPENSSL_ALGO_SHA384,
+            'curve' => 'secp384r1',
+            'componentBytes' => 48,
+            'signatureBytes' => 96,
+            'orderHex' => self::P384_ORDER_HEX,
+        ],
+        'ES512' => [
+            'hash' => OPENSSL_ALGO_SHA512,
+            'curve' => 'secp521r1',
+            'componentBytes' => 66,
+            'signatureBytes' => 132,
+            'orderHex' => self::P521_ORDER_HEX,
+        ],
+    ];
+    private const int MIN_RSA_BITS = 2048;
+    private const array ALLOWED_ALGORITHMS = ['HS256', 'HS384', 'HS512', 'RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512', 'ES256', 'ES256K', 'ES384', 'ES512', 'Ed25519', 'Ed448', 'EdDSA'];
     private const int MAX_TOKEN_LENGTH = 8_192;
     /**
      * Maximum allowed timestamp value (10 years from now) to prevent integer overflow
@@ -74,6 +135,10 @@ class JwToken
      */
     public ?string $expectedAudience = null;
     /**
+     * @var string|null
+     */
+    public ?string $expectedSubject = null;
+    /**
      * @var int Default clock skew reduced to 10s for better security
      */
     private int $clockSkew = 10;
@@ -85,6 +150,7 @@ class JwToken
      * @var RevocationStoreInterface|null
      */
     public ?RevocationStoreInterface $revocationStore = null;
+    private bool $requireJtiForRevocation = false;
     /**
      * @var array<string, string>
      */
@@ -98,39 +164,77 @@ class JwToken
      */
     private array $rsaPublicKeyPaths = [];
     /**
+     * @var array<string, string>
+     */
+    private array $ed25519PrivateKeyPaths = [];
+    /**
+     * @var array<string, string>
+     */
+    private array $ed25519PublicKeyPaths = [];
+    /** @var array<string, string> */
+    private array $ed448PrivateKeyPaths = [];
+    /** @var array<string, string> */
+    private array $ed448PublicKeyPaths = [];
+    /**
+     * @var array<string, string>
+     */
+    private array $ecPrivateKeyPaths = [];
+    /**
+     * @var array<string, string>
+     */
+    private array $ecPublicKeyPaths = [];
+    /**
      * @var OpenSSLAsymmetricKey|null
      */
     private ?OpenSSLAsymmetricKey $privateKey = null;
     /**
-     * @var string Algorithm family (HMAC or RSA) - prevents key confusion attacks
+     * @var OpenSSLAsymmetricKey|null
+     */
+    private ?OpenSSLAsymmetricKey $ecPrivateKey = null;
+    private static ?bool $secp256k1Available = null;
+    private ?OpenSSLAsymmetricKey $ed448PrivateKey = null;
+    private static ?bool $ed448Available = null;
+    /**
+     * @var string Algorithm family - prevents key confusion attacks
      */
     private string $algorithmFamily;
+    private ?string $edDsaCurve;
 
     public function __construct(
         string $secretKey,
         string $algorithm = 'HS256',
         string $pathPrivateKey = '',
         string $pathPublicKey = '',
+        ?string $edDsaCurve = null,
     ) {
-        $this->algorithm = strtoupper($algorithm);
+        $normalizedAlgorithm = strtoupper($algorithm);
+        $this->algorithm = match ($normalizedAlgorithm) {
+            'ED25519' => self::ED25519_ALGORITHM,
+            'ED448' => self::ED448_ALGORITHM,
+            'EDDSA' => self::EDDSA_ALGORITHM,
+            default => $normalizedAlgorithm,
+        };
+        $this->edDsaCurve = $edDsaCurve;
 
         // Determine algorithm family for key confusion protection
         if (in_array($this->algorithm, ['HS256', 'HS384', 'HS512'], true)) {
             $this->algorithmFamily = 'HMAC';
 
-            // Prevent using RSA keys as HMAC secrets
-            if (str_contains($secretKey, 'BEGIN PUBLIC KEY') ||
-                str_contains($secretKey, 'BEGIN RSA PUBLIC KEY') ||
-                str_contains($secretKey, 'BEGIN PRIVATE KEY')) {
-                throw new InvalidArgumentException('Cannot use RSA/PEM key as HMAC secret.');
-            }
-
-            // Enforce minimum secret length for HMAC
-            if (strlen($secretKey) < 32) {
-                throw new InvalidArgumentException('HMAC secret must be at least 32 bytes long.');
-            }
-        } else {
+            $this->validateHmacSecret($secretKey);
+        } elseif (in_array($this->algorithm, ['RS256', 'RS384', 'RS512'], true)) {
             $this->algorithmFamily = 'RSA';
+        } elseif (isset(self::RSA_PSS_ALGO_MAP[$this->algorithm])) {
+            $this->algorithmFamily = 'RSA-PSS';
+        } elseif (isset(self::EC_ALGO_MAP[$this->algorithm])) {
+            $this->algorithmFamily = 'EC';
+        } elseif ($this->algorithm === self::ED25519_ALGORITHM) {
+            $this->algorithmFamily = self::ED25519_ALGORITHM;
+        } elseif ($this->algorithm === self::ED448_ALGORITHM) {
+            $this->algorithmFamily = self::ED448_ALGORITHM;
+        } elseif ($this->algorithm === self::EDDSA_ALGORITHM) {
+            $this->algorithmFamily = self::EDDSA_ALGORITHM;
+        } else {
+            $this->algorithmFamily = 'UNKNOWN';
         }
 
         $this->secretKey = $secretKey;
@@ -160,6 +264,53 @@ class JwToken
                 throw new InvalidArgumentException('Invalid token configuration.');
             }
         }
+
+        if ($this->algorithm === self::ED25519_ALGORITHM) {
+            $this->assertEd25519Available();
+            if (!file_exists($this->pathPrivateKey) || !file_exists($this->pathPublicKey)) {
+                throw new InvalidArgumentException('Invalid token configuration.');
+            }
+        }
+
+        if ($this->algorithm === self::ED448_ALGORITHM) {
+            $this->assertEd448Available();
+            if (!file_exists($this->pathPrivateKey) || !file_exists($this->pathPublicKey)) {
+                throw new InvalidArgumentException('Invalid token configuration.');
+            }
+        }
+
+        if ($this->algorithm === self::EDDSA_ALGORITHM) {
+            if (!in_array($this->edDsaCurve, [self::ED25519_ALGORITHM, self::ED448_ALGORITHM], true)) {
+                throw new InvalidArgumentException('EdDSA requires an explicit Ed25519 or Ed448 curve configuration.');
+            }
+
+            if ($this->edDsaCurve === self::ED25519_ALGORITHM) {
+                $this->assertEd25519Available();
+            } else {
+                $this->assertEd448Available();
+            }
+
+            if (!file_exists($this->pathPrivateKey) || !file_exists($this->pathPublicKey)) {
+                throw new InvalidArgumentException('Invalid token configuration.');
+            }
+        }
+
+        if (isset(self::EC_ALGO_MAP[$this->algorithm])) {
+            if ($this->algorithm === 'ES256K') {
+                $this->assertSecp256k1Available();
+            }
+
+            if (!file_exists($this->pathPrivateKey) || !file_exists($this->pathPublicKey)) {
+                throw new InvalidArgumentException('Invalid token configuration.');
+            }
+        }
+
+        if (isset(self::RSA_PSS_ALGO_MAP[$this->algorithm])) {
+            $this->assertRsaPssAvailable();
+            if (!file_exists($this->pathPrivateKey) || !file_exists($this->pathPublicKey)) {
+                throw new InvalidArgumentException('Invalid token configuration.');
+            }
+        }
     }
 
     /**
@@ -169,7 +320,30 @@ class JwToken
      */
     public function setHmacKeys(array $keys): void
     {
+        foreach ($keys as $key) {
+            if (!is_string($key)) {
+                throw new InvalidArgumentException('HMAC key must be a string.');
+            }
+            $this->validateHmacSecret($key);
+        }
+
         $this->hmacKeys = $keys;
+    }
+
+    private function validateHmacSecret(string $secret): void
+    {
+        if (
+            str_contains($secret, 'BEGIN PUBLIC KEY')
+            || str_contains($secret, 'BEGIN RSA PUBLIC KEY')
+            || str_contains($secret, 'BEGIN PRIVATE KEY')
+        ) {
+            throw new InvalidArgumentException('Cannot use RSA/PEM key as HMAC secret.');
+        }
+
+        $minimum = self::HMAC_MIN_KEY_BYTES[$this->algorithm] ?? 32;
+        if (strlen($secret) < $minimum) {
+            throw new InvalidArgumentException("HMAC secret must be at least $minimum bytes long.");
+        }
     }
 
     /**
@@ -182,6 +356,47 @@ class JwToken
     {
         $this->rsaPrivateKeyPaths = $privateKeys;
         $this->rsaPublicKeyPaths = $publicKeys;
+    }
+
+    /**
+     * Configure raw Ed25519 key files for kid-based key selection.
+     * Private keys must be 64-byte Sodium secret keys and public keys 32 bytes.
+     *
+     * @param array<string, string> $privateKeys
+     * @param array<string, string> $publicKeys
+     *
+     * @return void
+     */
+    public function setEd25519KeyPaths(array $privateKeys, array $publicKeys): void
+    {
+        $this->ed25519PrivateKeyPaths = $privateKeys;
+        $this->ed25519PublicKeyPaths = $publicKeys;
+    }
+
+    /**
+     * Configure PEM Ed448 key files for kid-based key selection.
+     *
+     * @param array<string, string> $privateKeys
+     * @param array<string, string> $publicKeys
+     */
+    public function setEd448KeyPaths(array $privateKeys, array $publicKeys): void
+    {
+        $this->ed448PrivateKeyPaths = $privateKeys;
+        $this->ed448PublicKeyPaths = $publicKeys;
+    }
+
+    /**
+     * Configure PEM EC P-256 key files for kid-based key selection.
+     *
+     * @param array<string, string> $privateKeys
+     * @param array<string, string> $publicKeys
+     *
+     * @return void
+     */
+    public function setEcKeyPaths(array $privateKeys, array $publicKeys): void
+    {
+        $this->ecPrivateKeyPaths = $privateKeys;
+        $this->ecPublicKeyPaths = $publicKeys;
     }
 
     /**
@@ -214,6 +429,14 @@ class JwToken
             throw new InvalidArgumentException('maxTokenAge must be at least 60 seconds.');
         }
         $this->maxTokenAge = $seconds;
+    }
+
+    /**
+     * Require a valid jti whenever a revocation store is configured.
+     */
+    public function setRequireJtiForRevocation(bool $required): void
+    {
+        $this->requireJtiForRevocation = $required;
     }
 
     /**
@@ -311,6 +534,31 @@ class JwToken
                 throw new InvalidArgumentException('Unknown kid for RSA algorithm.');
             }
 
+            if ($this->algorithmFamily === 'RSA-PSS' && !isset($this->rsaPrivateKeyPaths[$kid])) {
+                throw new InvalidArgumentException('Unknown kid for RSA-PSS algorithm.');
+            }
+
+            if ($this->algorithmFamily === self::ED25519_ALGORITHM && !isset($this->ed25519PrivateKeyPaths[$kid])) {
+                throw new InvalidArgumentException('Unknown kid for Ed25519 algorithm.');
+            }
+
+            if ($this->algorithmFamily === self::ED448_ALGORITHM && !isset($this->ed448PrivateKeyPaths[$kid])) {
+                throw new InvalidArgumentException('Unknown kid for Ed448 algorithm.');
+            }
+
+            if ($this->algorithmFamily === self::EDDSA_ALGORITHM) {
+                $privateKeyPaths = $this->edDsaCurve === self::ED25519_ALGORITHM
+                    ? $this->ed25519PrivateKeyPaths
+                    : $this->ed448PrivateKeyPaths;
+                if (!isset($privateKeyPaths[$kid])) {
+                    throw new InvalidArgumentException('Unknown kid for EdDSA algorithm.');
+                }
+            }
+
+            if ($this->algorithmFamily === 'EC' && !isset($this->ecPrivateKeyPaths[$kid])) {
+                throw new InvalidArgumentException('Unknown kid for EC algorithm.');
+            }
+
             $header['kid'] = $kid;
         }
 
@@ -381,11 +629,60 @@ class JwToken
      */
     public function generateSignature(string $base64UrlHeader, string $base64UrlPayload): string
     {
-        if (isset(self::RSA_ALGO_MAP[$this->algorithm])) {
-            $headerDecoded = json_decode($this->baseDecode($base64UrlHeader), true, 512, JSON_THROW_ON_ERROR);
-            if (!is_array($headerDecoded)) {
-                throw new JsonException('Invalid JWT header.');
+        if ($this->algorithm === self::ED448_ALGORITHM || ($this->algorithm === self::EDDSA_ALGORITHM && $this->edDsaCurve === self::ED448_ALGORITHM)) {
+            $headerDecoded = $this->decodeHeader($base64UrlHeader);
+
+            /** @var array<string, mixed> $headerArray */
+            $headerArray = $headerDecoded;
+            $privateKey = $this->loadEd448PrivateKeyForHeader($headerArray);
+            try {
+                if (!@openssl_sign($base64UrlHeader . '.' . $base64UrlPayload, $signature, $privateKey, 0) || strlen($signature) !== 114) {
+                    throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+                }
+            } catch (\Throwable $exception) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
             }
+
+            return $signature;
+        }
+
+        if ($this->algorithm === self::ED25519_ALGORITHM || ($this->algorithm === self::EDDSA_ALGORITHM && $this->edDsaCurve === self::ED25519_ALGORITHM)) {
+            $headerDecoded = $this->decodeHeader($base64UrlHeader);
+
+            /** @var array<string, mixed> $headerArray */
+            $headerArray = $headerDecoded;
+            $privateKey = $this->loadEd25519PrivateKeyForHeader($headerArray);
+
+            return sodium_crypto_sign_detached($base64UrlHeader . '.' . $base64UrlPayload, $privateKey);
+        }
+
+        if (isset(self::EC_ALGO_MAP[$this->algorithm])) {
+            $headerDecoded = $this->decodeHeader($base64UrlHeader);
+
+            /** @var array<string, mixed> $headerArray */
+            $headerArray = $headerDecoded;
+            $privateKey = $this->loadEcPrivateKeyForHeader($headerArray);
+            $ecParameters = $this->getEcParameters();
+            $derSignature = '';
+
+            if (!openssl_sign($base64UrlHeader . '.' . $base64UrlPayload, $derSignature, $privateKey, $ecParameters['hash'])) {
+                throw new JsonException('Failed to generate token signature.');
+            }
+
+            return $this->derToJoseSignature($derSignature, $ecParameters);
+        }
+
+        if (isset(self::RSA_PSS_ALGO_MAP[$this->algorithm])) {
+            $headerDecoded = $this->decodeHeader($base64UrlHeader);
+
+            /** @var array<string, mixed> $headerArray */
+            $headerArray = $headerDecoded;
+            $privateKey = $this->loadPrivateKeyForHeader($headerArray, true);
+            return $this->signRsaPss($base64UrlHeader . '.' . $base64UrlPayload, $privateKey, $this->getRsaPssParameters());
+        }
+
+        if (isset(self::RSA_ALGO_MAP[$this->algorithm])) {
+            $headerDecoded = $this->decodeHeader($base64UrlHeader);
 
             /** @var array<string, mixed> $headerArray */
             $headerArray = $headerDecoded;
@@ -400,12 +697,9 @@ class JwToken
         }
 
         try {
-            $headerDecoded = json_decode($this->baseDecode($base64UrlHeader), true, 512, JSON_THROW_ON_ERROR);
+            $headerDecoded = $this->decodeHeader($base64UrlHeader);
         } catch (JsonException $exception) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
-        }
-        if (!is_array($headerDecoded)) {
-            throw new JsonException('Invalid JWT header.');
         }
 
         /** @var array<string, mixed> $headerArray */
@@ -421,7 +715,7 @@ class JwToken
      * @return OpenSSLAsymmetricKey
      * @throws JsonException
      */
-    private function loadPrivateKeyForHeader(array $header): OpenSSLAsymmetricKey
+    private function loadPrivateKeyForHeader(array $header, bool $requireRsaPssKey = false): OpenSSLAsymmetricKey
     {
         $kid = $header['kid'] ?? null;
 
@@ -437,8 +731,12 @@ class JwToken
 
             $pem = $this->readFile($this->rsaPrivateKeyPaths[$kid]);
             $privateKey = openssl_pkey_get_private($pem);
-            if ($privateKey === false) {
+            if ($privateKey === false || $this->getRsaBits($privateKey) === null) {
                 // Generic error message to prevent information disclosure
+                throw new JsonException('Authentication configuration error.');
+            }
+
+            if ($requireRsaPssKey && !$this->getRsaPssBits($privateKey)) {
                 throw new JsonException('Authentication configuration error.');
             }
 
@@ -447,16 +745,120 @@ class JwToken
 
         // No kid specified - use default key
         if ($this->privateKey instanceof OpenSSLAsymmetricKey) {
+            if ($this->getRsaBits($this->privateKey) === null) {
+                throw new JsonException('Authentication configuration error.');
+            }
+
+            if ($requireRsaPssKey && !$this->getRsaPssBits($this->privateKey)) {
+                throw new JsonException('Authentication configuration error.');
+            }
+
             return $this->privateKey;
         }
 
         $privateKey = openssl_pkey_get_private($this->readFile($this->pathPrivateKey));
-        if ($privateKey === false) {
+        if ($privateKey === false || $this->getRsaBits($privateKey) === null) {
             // Generic error message to prevent information disclosure
             throw new JsonException('Authentication configuration error.');
         }
 
+        if ($requireRsaPssKey && !$this->getRsaPssBits($privateKey)) {
+            throw new JsonException('Authentication configuration error.');
+        }
+
         return $this->privateKey = $privateKey;
+    }
+
+    /**
+     * @param array<string, mixed> $header
+     * @return string
+     */
+    private function loadEd25519PrivateKeyForHeader(array $header): string
+    {
+        $kid = $header['kid'] ?? null;
+        $path = $this->pathPrivateKey;
+
+        if (is_string($kid)) {
+            if (!preg_match(self::KID_PATTERN, $kid) || !isset($this->ed25519PrivateKeyPaths[$kid])) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+            $path = $this->ed25519PrivateKeyPaths[$kid];
+        }
+
+        $privateKey = $this->readFile($path);
+        if (strlen($privateKey) !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        return $privateKey;
+    }
+
+    /**
+     * @param array<string, mixed> $header
+     */
+    private function loadEd448PrivateKeyForHeader(array $header): OpenSSLAsymmetricKey
+    {
+        $kid = $header['kid'] ?? null;
+        $path = $this->pathPrivateKey;
+
+        if (is_string($kid)) {
+            if (!preg_match(self::KID_PATTERN, $kid) || !isset($this->ed448PrivateKeyPaths[$kid])) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+            $path = $this->ed448PrivateKeyPaths[$kid];
+        }
+
+        if ($this->ed448PrivateKey instanceof OpenSSLAsymmetricKey && $kid === null) {
+            return $this->ed448PrivateKey;
+        }
+
+        try {
+            $privateKey = @openssl_pkey_get_private($this->readFile($path));
+        } catch (\Throwable $exception) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+        }
+
+        if ($privateKey === false || !$this->isSupportedEd448Key($privateKey, true)) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        if ($kid === null) {
+            $this->ed448PrivateKey = $privateKey;
+        }
+
+        return $privateKey;
+    }
+
+    /**
+     * @param array<string, mixed> $header
+     * @return OpenSSLAsymmetricKey
+     */
+    private function loadEcPrivateKeyForHeader(array $header): OpenSSLAsymmetricKey
+    {
+        $kid = $header['kid'] ?? null;
+        $path = $this->pathPrivateKey;
+
+        if (is_string($kid)) {
+            if (!preg_match(self::KID_PATTERN, $kid) || !isset($this->ecPrivateKeyPaths[$kid])) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+            $path = $this->ecPrivateKeyPaths[$kid];
+        }
+
+        if ($this->ecPrivateKey instanceof OpenSSLAsymmetricKey && $kid === null) {
+            return $this->ecPrivateKey;
+        }
+
+        $privateKey = openssl_pkey_get_private($this->readFile($path));
+        if ($privateKey === false || !$this->isSupportedEcKey($privateKey, true, $this->getEcParameters())) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        if ($kid === null) {
+            $this->ecPrivateKey = $privateKey;
+        }
+
+        return $privateKey;
     }
 
     /**
@@ -490,6 +892,179 @@ class JwToken
         }
 
         return $decoded;
+    }
+
+    /**
+     * @return array<string, mixed>
+     * @throws JsonException
+     */
+    private function decodeHeader(string $base64UrlHeader): array
+    {
+        $headerJson = $this->baseDecode($base64UrlHeader);
+        $this->assertNoDuplicateJsonProperties($headerJson);
+
+        $decoded = json_decode($headerJson, true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($decoded)) {
+            throw new JsonException('Invalid JWT header.');
+        }
+
+        /** @var array<string, mixed> $decoded */
+        return $decoded;
+    }
+
+    /**
+     * Scan JSON structure only to detect duplicate object names. Native
+     * json_decode() remains responsible for semantic JSON validation.
+     */
+    private function assertNoDuplicateJsonProperties(string $json): void
+    {
+        $offset = 0;
+
+        try {
+            $this->scanJsonValue($json, $offset, 0);
+            $this->skipJsonWhitespace($json, $offset);
+            if ($offset !== strlen($json)) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+        } catch (JsonException|InvalidArgumentException $exception) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+        }
+    }
+
+    private function scanJsonValue(string $json, int &$offset, int $depth): void
+    {
+        $this->skipJsonWhitespace($json, $offset);
+        if ($depth > 512 || $offset >= strlen($json)) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        $character = $json[$offset];
+        if ($character === '{') {
+            $this->scanJsonObject($json, $offset, $depth + 1);
+            return;
+        }
+        if ($character === '[') {
+            $this->scanJsonArray($json, $offset, $depth + 1);
+            return;
+        }
+        if ($character === '"') {
+            $this->readJsonString($json, $offset);
+            return;
+        }
+
+        $start = $offset;
+        while ($offset < strlen($json) && !str_contains(",]} \t\r\n", $json[$offset])) {
+            $offset++;
+        }
+        if ($offset === $start) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+    }
+
+    private function scanJsonObject(string $json, int &$offset, int $depth): void
+    {
+        $offset++;
+        $names = [];
+        $this->skipJsonWhitespace($json, $offset);
+        if (($json[$offset] ?? null) === '}') {
+            $offset++;
+            return;
+        }
+
+        while (true) {
+            $this->skipJsonWhitespace($json, $offset);
+            if (($json[$offset] ?? null) !== '"') {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+
+            $name = $this->readJsonString($json, $offset);
+            if (array_key_exists($name, $names)) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+            $names[$name] = true;
+
+            $this->skipJsonWhitespace($json, $offset);
+            if (($json[$offset] ?? null) !== ':') {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+            $offset++;
+            $this->scanJsonValue($json, $offset, $depth);
+            $this->skipJsonWhitespace($json, $offset);
+
+            $delimiter = $json[$offset] ?? null;
+            if ($delimiter === '}') {
+                $offset++;
+                return;
+            }
+            if ($delimiter !== ',') {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+            $offset++;
+        }
+    }
+
+    private function scanJsonArray(string $json, int &$offset, int $depth): void
+    {
+        $offset++;
+        $this->skipJsonWhitespace($json, $offset);
+        if (($json[$offset] ?? null) === ']') {
+            $offset++;
+            return;
+        }
+
+        while (true) {
+            $this->scanJsonValue($json, $offset, $depth);
+            $this->skipJsonWhitespace($json, $offset);
+            $delimiter = $json[$offset] ?? null;
+            if ($delimiter === ']') {
+                $offset++;
+                return;
+            }
+            if ($delimiter !== ',') {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+            $offset++;
+        }
+    }
+
+    private function readJsonString(string $json, int &$offset): string
+    {
+        $start = $offset;
+        $offset++;
+        while ($offset < strlen($json)) {
+            $character = $json[$offset++];
+            if ($character === '"') {
+                $literal = substr($json, $start, $offset - $start);
+                $decoded = json_decode($literal, true, 1, JSON_THROW_ON_ERROR);
+                if (!is_string($decoded)) {
+                    throw new JsonException('Invalid JSON string.');
+                }
+                return $decoded;
+            }
+            if ($character === '\\') {
+                if ($offset >= strlen($json)) {
+                    throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+                }
+                if ($json[$offset] === 'u') {
+                    $offset += 5;
+                } else {
+                    $offset++;
+                }
+                continue;
+            }
+            if (ord($character) < 0x20) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+        }
+
+        throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+    }
+
+    private function skipJsonWhitespace(string $json, int &$offset): void
+    {
+        while ($offset < strlen($json) && str_contains(" \t\r\n", $json[$offset])) {
+            $offset++;
+        }
     }
 
     /**
@@ -579,9 +1154,446 @@ class JwToken
         return $this->pathPublicKey;
     }
 
+    private function getRsaPssBits(OpenSSLAsymmetricKey $key): ?int
+    {
+        $details = openssl_pkey_get_details($key);
+        if ($details === false || ($details['type'] ?? null) !== OPENSSL_KEYTYPE_RSA) {
+            return null;
+        }
+
+        $bits = $details['bits'] ?? null;
+        if (!is_int($bits) || $bits < self::MIN_RSA_BITS) {
+            return null;
+        }
+
+        return $bits;
+    }
+
+    private function getRsaBits(OpenSSLAsymmetricKey $key): ?int
+    {
+        $details = openssl_pkey_get_details($key);
+        if ($details === false || ($details['type'] ?? null) !== OPENSSL_KEYTYPE_RSA) {
+            return null;
+        }
+
+        $bits = $details['bits'] ?? null;
+        if (!is_int($bits) || $bits < self::MIN_RSA_BITS) {
+            return null;
+        }
+
+        return $bits;
+    }
+
+    /**
+     * @param array<string, mixed> $header
+     * @return string
+     */
+    private function resolveEd25519PublicKeyPath(array $header): string
+    {
+        $kid = $header['kid'] ?? null;
+
+        if (is_string($kid)) {
+            if (!preg_match(self::KID_PATTERN, $kid) || !isset($this->ed25519PublicKeyPaths[$kid])) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+
+            return $this->ed25519PublicKeyPaths[$kid];
+        }
+
+        return $this->pathPublicKey;
+    }
+
+    /**
+     * @param array<string, mixed> $header
+     */
+    private function resolveEd448PublicKeyPath(array $header): string
+    {
+        $kid = $header['kid'] ?? null;
+
+        if (is_string($kid)) {
+            if (!preg_match(self::KID_PATTERN, $kid) || !isset($this->ed448PublicKeyPaths[$kid])) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+
+            return $this->ed448PublicKeyPaths[$kid];
+        }
+
+        return $this->pathPublicKey;
+    }
+
+    /**
+     * @param array<string, mixed> $header
+     * @return string
+     */
+    private function resolveEcPublicKeyPath(array $header): string
+    {
+        $kid = $header['kid'] ?? null;
+
+        if (is_string($kid)) {
+            if (!preg_match(self::KID_PATTERN, $kid) || !isset($this->ecPublicKeyPaths[$kid])) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+
+            return $this->ecPublicKeyPaths[$kid];
+        }
+
+        return $this->pathPublicKey;
+    }
+
+    /**
+     * @return array{hash: int, curve: string, componentBytes: int, signatureBytes: int, orderHex: string}
+     */
+    private function getEcParameters(): array
+    {
+        return self::EC_ALGO_MAP[$this->algorithm];
+    }
+
+    private function assertSecp256k1Available(): void
+    {
+        if (self::$secp256k1Available === null) {
+            try {
+                $curveNames = function_exists('openssl_get_curve_names') ? openssl_get_curve_names() : [];
+                if (!in_array('secp256k1', $curveNames, true)) {
+                    self::$secp256k1Available = false;
+                } else {
+                    $probeKey = @openssl_pkey_new([
+                        'private_key_type' => OPENSSL_KEYTYPE_EC,
+                        'curve_name' => 'secp256k1',
+                    ]);
+                    self::$secp256k1Available = $probeKey instanceof OpenSSLAsymmetricKey
+                        && $this->isSupportedEcKey($probeKey, true, self::EC_ALGO_MAP['ES256K']);
+                }
+            } catch (\Throwable) {
+                self::$secp256k1Available = false;
+            }
+        }
+
+        if (!self::$secp256k1Available) {
+            throw new InvalidArgumentException('ES256K requires an OpenSSL backend with secp256k1 support.');
+        }
+    }
+
+    /**
+     * @param array{hash: int, curve: string, componentBytes: int, signatureBytes: int, orderHex: string} $parameters
+     */
+    private function isSupportedEcKey(OpenSSLAsymmetricKey $key, bool $private, array $parameters): bool
+    {
+        $details = openssl_pkey_get_details($key);
+        if ($details === false || ($details['type'] ?? null) !== OPENSSL_KEYTYPE_EC) {
+            return false;
+        }
+
+        $ecDetails = $details['ec'] ?? null;
+        if (!is_array($ecDetails) || ($ecDetails['curve_name'] ?? null) !== $parameters['curve']) {
+            return false;
+        }
+
+        if ($private) {
+            return isset($ecDetails['d']) && is_string($ecDetails['d']) && strlen($ecDetails['d']) > 0 && strlen($ecDetails['d']) <= $parameters['componentBytes'];
+        }
+
+        return isset($ecDetails['x'], $ecDetails['y']) && is_string($ecDetails['x']) && is_string($ecDetails['y'])
+            && strlen($ecDetails['x']) > 0 && strlen($ecDetails['x']) <= $parameters['componentBytes']
+            && strlen($ecDetails['y']) > 0 && strlen($ecDetails['y']) <= $parameters['componentBytes'];
+    }
+
+    /**
+     * @param array{hash: int, curve: string, componentBytes: int, signatureBytes: int, orderHex: string} $parameters
+     */
+    private function validateEcComponent(string $component, array $parameters): void
+    {
+        if (
+            strlen($component) !== $parameters['componentBytes']
+            || $component === str_repeat("\0", $parameters['componentBytes'])
+            || strcmp(strtoupper(bin2hex($component)), $parameters['orderHex']) >= 0
+        ) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+    }
+
+    /**
+     * @param array{hash: int, curve: string, componentBytes: int, signatureBytes: int, orderHex: string}|null $parameters
+     */
+    private function derToJoseSignature(string $der, ?array $parameters = null): string
+    {
+        $parameters ??= $this->getEcParameters();
+        $length = strlen($der);
+        $offset = 0;
+        if ($length < 2 || ord($der[$offset++]) !== 0x30) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        $sequenceLength = $this->readDerLength($der, $offset, $length);
+        if ($sequenceLength !== $length - $offset) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        $r = $this->readDerInteger($der, $offset, $length, $parameters);
+        $s = $this->readDerInteger($der, $offset, $length, $parameters);
+        if ($offset !== $length) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        return $r . $s;
+    }
+
+    /**
+     * @param array{hash: int, curve: string, componentBytes: int, signatureBytes: int, orderHex: string}|null $parameters
+     */
+    private function joseToDerSignature(string $jose, ?array $parameters = null): string
+    {
+        $parameters ??= $this->getEcParameters();
+        if (strlen($jose) !== $parameters['signatureBytes']) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        $r = substr($jose, 0, $parameters['componentBytes']);
+        $s = substr($jose, $parameters['componentBytes'], $parameters['componentBytes']);
+        $this->validateEcComponent($r, $parameters);
+        $this->validateEcComponent($s, $parameters);
+
+        $r = ltrim($r, "\0");
+        $s = ltrim($s, "\0");
+        if ((ord($r[0]) & 0x80) !== 0) {
+            $r = "\0" . $r;
+        }
+        if ((ord($s[0]) & 0x80) !== 0) {
+            $s = "\0" . $s;
+        }
+
+        $body = "\x02" . $this->encodeDerLength(strlen($r)) . $r
+            . "\x02" . $this->encodeDerLength(strlen($s)) . $s;
+
+        return "\x30" . $this->encodeDerLength(strlen($body)) . $body;
+    }
+
+    /**
+     * @param array{hash: int, curve: string, componentBytes: int, signatureBytes: int, orderHex: string} $parameters
+     */
+    private function readDerInteger(string $der, int &$offset, int $limit, array $parameters): string
+    {
+        if ($offset >= $limit || ord($der[$offset++]) !== 0x02) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        $integerLength = $this->readDerLength($der, $offset, $limit);
+        if ($integerLength < 1 || $integerLength > $parameters['componentBytes'] + 1 || $offset + $integerLength > $limit) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        $integer = substr($der, $offset, $integerLength);
+        $offset += $integerLength;
+        $firstByte = ord($integer[0]);
+        if ($firstByte === 0) {
+            if ($integerLength === 1 || (ord($integer[1]) & 0x80) === 0) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+            $integer = substr($integer, 1);
+        } elseif (($firstByte & 0x80) !== 0) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        if (strlen($integer) > $parameters['componentBytes']) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        $component = str_repeat("\0", $parameters['componentBytes'] - strlen($integer)) . $integer;
+        $this->validateEcComponent($component, $parameters);
+
+        return $component;
+    }
+
+    private function readDerLength(string $der, int &$offset, int $limit): int
+    {
+        if ($offset >= $limit) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        $firstByte = ord($der[$offset++]);
+        if ($firstByte < 0x80) {
+            return $firstByte;
+        }
+
+        $octets = $firstByte & 0x7f;
+        if ($octets === 0 || $octets > 4 || $offset + $octets > $limit || ord($der[$offset]) === 0) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        $value = 0;
+        for ($index = 0; $index < $octets; $index++) {
+            $byte = ord($der[$offset++]);
+            if ($value > intdiv(PHP_INT_MAX - $byte, 256)) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+            $value = ($value * 256) + $byte;
+        }
+
+        if ($value < 0x80 || $value > $limit - $offset) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        return $value;
+    }
+
+    private function encodeDerLength(int $length): string
+    {
+        if ($length < 0) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        if ($length < 0x80) {
+            return chr($length);
+        }
+
+        $bytes = '';
+        for ($remaining = $length; $remaining > 0; $remaining = intdiv($remaining, 256)) {
+            $bytes = chr($remaining & 0xff) . $bytes;
+        }
+
+        return chr(0x80 | strlen($bytes)) . $bytes;
+    }
+
+    private function assertEd25519Available(): void
+    {
+        if (!function_exists('sodium_crypto_sign_detached') || !function_exists('sodium_crypto_sign_verify_detached')) {
+            throw new InvalidArgumentException('Ed25519 requires ext-sodium.');
+        }
+    }
+
+    private function assertEd448Available(): void
+    {
+        if (self::$ed448Available === null) {
+            self::$ed448Available = false;
+
+            if (
+                extension_loaded('openssl')
+                && function_exists('openssl_pkey_new')
+                && function_exists('openssl_pkey_get_details')
+                && function_exists('openssl_sign')
+                && function_exists('openssl_verify')
+                && defined('OPENSSL_KEYTYPE_ED448')
+                && defined('OPENSSL_VERSION_NUMBER')
+                && OPENSSL_VERSION_NUMBER >= 0x30000000
+            ) {
+                try {
+                    $key = @openssl_pkey_new(['private_key_type' => constant('OPENSSL_KEYTYPE_ED448')]);
+                    if ($key instanceof OpenSSLAsymmetricKey && $this->isSupportedEd448Key($key, true)) {
+                        $details = openssl_pkey_get_details($key);
+                        $publicKey = is_array($details) && is_string($details['key'] ?? null)
+                            ? @openssl_pkey_get_public($details['key'])
+                            : false;
+                        $signature = '';
+                        self::$ed448Available = $publicKey instanceof OpenSSLAsymmetricKey
+                            && $this->isSupportedEd448Key($publicKey, false)
+                            && @openssl_sign('', $signature, $key, 0)
+                            && strlen($signature) === 114
+                            && @openssl_verify('', $signature, $publicKey, 0) === 1;
+                    }
+                } catch (\Throwable) {
+                    self::$ed448Available = false;
+                }
+            }
+        }
+
+        if (!self::$ed448Available) {
+            throw new InvalidArgumentException('Ed448 requires ext-openssl with an active OpenSSL 3 provider that supports Ed448.');
+        }
+    }
+
+    private function isSupportedEd448Key(OpenSSLAsymmetricKey $key, bool $private): bool
+    {
+        if (!defined('OPENSSL_KEYTYPE_ED448')) {
+            return false;
+        }
+
+        $details = openssl_pkey_get_details($key);
+        if (
+            $details === false
+            || ($details['type'] ?? null) !== constant('OPENSSL_KEYTYPE_ED448')
+            || ($details['bits'] ?? null) !== 456
+        ) {
+            return false;
+        }
+
+        $ed448 = $details['ed448'] ?? null;
+        if (!is_array($ed448) || !is_string($ed448['pub_key'] ?? null) || strlen($ed448['pub_key']) !== 57) {
+            return false;
+        }
+
+        return !$private || (is_string($ed448['priv_key'] ?? null) && strlen($ed448['priv_key']) === 57);
+    }
+
+    private function assertRsaPssAvailable(): void
+    {
+        if (
+            PHP_VERSION_ID < 80600
+            || !function_exists('openssl_sign')
+            || !function_exists('openssl_verify')
+            || !defined('OPENSSL_PKCS1_PSS_PADDING')
+            || (new \ReflectionFunction('openssl_sign'))->getNumberOfParameters() < 6
+            || (new \ReflectionFunction('openssl_verify'))->getNumberOfParameters() < 6
+        ) {
+            throw new InvalidArgumentException('RSA-PSS requires PHP 8.6 with explicit salt-length support.');
+        }
+    }
+
+    /**
+     * @param array{hash: int, saltLength: int} $parameters
+     */
+    private function signRsaPss(string $data, OpenSSLAsymmetricKey $privateKey, array $parameters): string
+    {
+        $signature = '';
+        $arguments = [
+            $data,
+            &$signature,
+            $privateKey,
+            $parameters['hash'],
+            OPENSSL_PKCS1_PSS_PADDING,
+            $parameters['saltLength'],
+        ];
+
+        if (\call_user_func_array('openssl_sign', $arguments) !== true) {
+            throw new JsonException('Failed to generate token signature.');
+        }
+
+        return $signature;
+    }
+
+    /**
+     * @return int|false
+     */
+    /**
+     * @param array{hash: int, saltLength: int} $parameters
+     */
+    private function verifyRsaPss(string $data, string $signature, OpenSSLAsymmetricKey $publicKey, array $parameters): int|false
+    {
+        $arguments = [
+            $data,
+            $signature,
+            $publicKey,
+            $parameters['hash'],
+            OPENSSL_PKCS1_PSS_PADDING,
+            $parameters['saltLength'],
+        ];
+        $result = \call_user_func_array('openssl_verify', $arguments);
+        if (!is_int($result) && $result !== false) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        return $result;
+    }
+
     /**
      * @return string
      */
+    /**
+     * @return array{hash: int, saltLength: int}
+     */
+    private function getRsaPssParameters(): array
+    {
+        return self::RSA_PSS_ALGO_MAP[$this->algorithm];
+    }
+
     private function resolveHmacAlgorithm(): string
     {
         return self::HMAC_ALGO_MAP[$this->algorithm] ?? 'sha256';
@@ -616,12 +1628,9 @@ class JwToken
         }
 
         try {
-            $headerDecoded = json_decode($this->baseDecode($base64UrlHeader), true, 512, JSON_THROW_ON_ERROR);
+            $headerDecoded = $this->decodeHeader($base64UrlHeader);
         } catch (JsonException $exception) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
-        }
-        if (!is_array($headerDecoded)) {
-            throw new JsonException('Invalid JWT header.');
         }
 
         $this->validateCriticalHeaders($headerDecoded);
@@ -639,12 +1648,32 @@ class JwToken
         // SECURITY: Validate algorithm family matches (prevent key confusion)
         $isHeaderHmac = isset(self::HMAC_ALGO_MAP[$headerAlg]);
         $isHeaderRsa = isset(self::RSA_ALGO_MAP[$headerAlg]);
+        $isHeaderRsaPss = isset(self::RSA_PSS_ALGO_MAP[$headerAlg]);
+        $isHeaderEc = isset(self::EC_ALGO_MAP[$headerAlg]);
+        $isHeaderEd25519 = $headerAlg === self::ED25519_ALGORITHM;
+        $isHeaderEd448 = $headerAlg === self::ED448_ALGORITHM;
 
         if ($this->algorithmFamily === 'HMAC' && !$isHeaderHmac) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
 
         if ($this->algorithmFamily === 'RSA' && !$isHeaderRsa) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        if ($this->algorithmFamily === 'RSA-PSS' && !$isHeaderRsaPss) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        if ($this->algorithmFamily === 'EC' && !$isHeaderEc) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        if ($this->algorithmFamily === self::ED25519_ALGORITHM && !$isHeaderEd25519) {
+            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+        }
+
+        if ($this->algorithmFamily === self::ED448_ALGORITHM && !$isHeaderEd448) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
 
@@ -671,15 +1700,137 @@ class JwToken
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
 
-        if (isset(self::RSA_ALGO_MAP[$this->algorithm])) {
-            $data = $base64UrlHeader . '.' . $base64UrlPayload;
-            $publicKeyPath = $this->resolveRsaPublicKeyPath($headerDecoded);
-            $publicKey = $this->readFile($publicKeyPath);
-            $opensslAlgo = self::RSA_ALGO_MAP[$this->algorithm];
+        if ($this->algorithm === self::ED448_ALGORITHM || ($this->algorithm === self::EDDSA_ALGORITHM && $this->edDsaCurve === self::ED448_ALGORITHM)) {
+            if (strlen($signature) !== 114) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
 
-            // SECURITY FIX: Properly handle openssl_verify return values
-            // Returns: 1 (valid), 0 (invalid), -1 (error)
-            $verifyResult = openssl_verify($data, $signature, $publicKey, $opensslAlgo);
+            try {
+                $publicKey = @openssl_pkey_get_public($this->readFile($this->resolveEd448PublicKeyPath($headerDecoded)));
+                if ($publicKey === false || !$this->isSupportedEd448Key($publicKey, false)) {
+                    throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+                }
+
+                $verifyResult = @openssl_verify(
+                    $base64UrlHeader . '.' . $base64UrlPayload,
+                    $signature,
+                    $publicKey,
+                    0,
+                );
+            } catch (\Throwable $exception) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+            }
+
+            if ($verifyResult === false || $verifyResult === -1) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+
+            if ($verifyResult !== 1) {
+                return false;
+            }
+
+            return $this->validatePayloadClaims($payload);
+        }
+
+        if ($this->algorithm === self::ED25519_ALGORITHM || ($this->algorithm === self::EDDSA_ALGORITHM && $this->edDsaCurve === self::ED25519_ALGORITHM)) {
+            if (strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+
+            try {
+                $publicKey = $this->readFile($this->resolveEd25519PublicKeyPath($headerDecoded));
+                if (strlen($publicKey) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
+                    throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+                }
+            } catch (InvalidArgumentException $exception) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+            }
+
+            $verified = sodium_crypto_sign_verify_detached(
+                $signature,
+                $base64UrlHeader . '.' . $base64UrlPayload,
+                $publicKey,
+            );
+
+            if (!$verified) {
+                return false;
+            }
+
+            return $this->validatePayloadClaims($payload);
+        }
+
+        if (isset(self::RSA_PSS_ALGO_MAP[$this->algorithm])) {
+            try {
+                $publicKey = openssl_pkey_get_public($this->readFile($this->resolveRsaPublicKeyPath($headerDecoded)));
+                $rsaBits = $publicKey === false ? null : $this->getRsaPssBits($publicKey);
+                if ($publicKey === false || $rsaBits === null || strlen($signature) !== intdiv($rsaBits + 7, 8)) {
+                    throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+                }
+            } catch (InvalidArgumentException $exception) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+            }
+
+            $verifyResult = $this->verifyRsaPss($base64UrlHeader . '.' . $base64UrlPayload, $signature, $publicKey, $this->getRsaPssParameters());
+
+            if ($verifyResult === false || $verifyResult === -1) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+
+            if ($verifyResult !== 1) {
+                return false;
+            }
+
+            return $this->validatePayloadClaims($payload);
+        }
+
+        if (isset(self::EC_ALGO_MAP[$this->algorithm])) {
+            $ecParameters = $this->getEcParameters();
+            try {
+                $publicKey = openssl_pkey_get_public($this->readFile($this->resolveEcPublicKeyPath($headerDecoded)));
+                if ($publicKey === false || !$this->isSupportedEcKey($publicKey, false, $ecParameters)) {
+                    throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+                }
+
+                $derSignature = $this->joseToDerSignature($signature, $ecParameters);
+            } catch (InvalidArgumentException $exception) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+            }
+
+            $verifyResult = openssl_verify(
+                $base64UrlHeader . '.' . $base64UrlPayload,
+                $derSignature,
+                $publicKey,
+                $ecParameters['hash'],
+            );
+
+            if ($verifyResult === -1) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+            }
+
+            if ($verifyResult !== 1) {
+                return false;
+            }
+
+            return $this->validatePayloadClaims($payload);
+        }
+
+        if (isset(self::RSA_ALGO_MAP[$this->algorithm])) {
+            try {
+                $data = $base64UrlHeader . '.' . $base64UrlPayload;
+                $publicKey = openssl_pkey_get_public($this->readFile($this->resolveRsaPublicKeyPath($headerDecoded)));
+                $rsaBits = $publicKey === false ? null : $this->getRsaBits($publicKey);
+                if ($publicKey === false || $rsaBits === null || strlen($signature) !== intdiv($rsaBits + 7, 8)) {
+                    throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
+                }
+
+                $opensslAlgo = self::RSA_ALGO_MAP[$this->algorithm];
+
+                // SECURITY FIX: Properly handle openssl_verify return values
+                // Returns: 1 (valid), 0 (invalid), -1 (error)
+                $verifyResult = openssl_verify($data, $signature, $publicKey, $opensslAlgo);
+            } catch (InvalidArgumentException $exception) {
+                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+            }
 
             if ($verifyResult === -1) {
                 // OpenSSL error - always reject
@@ -713,6 +1864,7 @@ class JwToken
     private function decodePayload(string $base64UrlPayload): array
     {
         $payload = $this->baseDecode($base64UrlPayload);
+        $this->assertNoDuplicateJsonProperties($payload);
 
         $decoded = json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
 
@@ -732,8 +1884,20 @@ class JwToken
     private function validatePayloadClaims(array $payload): bool
     {
         // SECURITY FIX: Check revocation FIRST to prevent race conditions
-        if ($this->revocationStore !== null && isset($payload['jti']) && is_string($payload['jti']) && $this->revocationStore->isRevoked($payload['jti'])) {
-            return false; // Fail fast for revoked tokens
+        if ($this->revocationStore !== null) {
+            if ($this->requireJtiForRevocation && !$this->isValidJti($payload['jti'] ?? null)) {
+                return false;
+            }
+
+            if (isset($payload['jti']) && is_string($payload['jti'])) {
+                try {
+                    if ($this->revocationStore->isRevoked($payload['jti'])) {
+                        return false; // Fail fast for revoked tokens
+                    }
+                } catch (\Throwable $exception) {
+                    throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
+                }
+            }
         }
 
         $now = time();
@@ -797,6 +1961,12 @@ class JwToken
             }
         }
 
+        if ($this->expectedSubject !== null) {
+            if (!array_key_exists('sub', $payload) || !is_string($payload['sub']) || $payload['sub'] !== $this->expectedSubject) {
+                return false;
+            }
+        }
+
         // aud
         if ($this->expectedAudience !== null) {
             if (!isset($payload['aud'])) {
@@ -811,6 +1981,11 @@ class JwToken
 
         // All validations passed
         return true;
+    }
+
+    private function isValidJti(mixed $jti): bool
+    {
+        return is_string($jti) && strlen($jti) >= 16 && strlen($jti) <= 128;
     }
 
     /**

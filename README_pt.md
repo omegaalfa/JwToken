@@ -11,9 +11,11 @@ JwToken é uma biblioteca PHP pronta para produção que assina, valida e rotaci
 | Pilar | Benefício imediato |
  | --- | --- |
 | **Validação robusta** | `exp`, `nbf`, `iat`, `iss` e `aud` são verificados com tolerância de clock configurável. |
-| **Criptografia versátil** | Suporta HS256/384/512 e RS256/384/512 com helpers para rotacionar chaves. |
+| **Criptografia versátil** | Suporta HS256/384/512, RS256/384/512, PS256/PS384/PS512 (RSA-PSS), ES256/ES256K/ES384/ES512 (ECDSA P-256/secp256k1/P-384/P-521), Ed25519, Ed448 e o identificador legado EdDSA com curva configurada explicitamente. |
 | **Revogação nativa** | `jti` somado a `RevocationStoreInterface` permite bloquear tokens roubados. |
 | **Observabilidade** | Exceções específicas tornam fácil mapear falhas para métricas ou alertas.
+
+> **Status pós-quântico:** ML-DSA-44 ainda não é suportado. O OpenSSL 3.5.5 executa operações ML-DSA, mas a API nativa OpenSSL do PHP retorna tipo desconhecido (`type = -1`) para ML-DSA-44, -65 e -87. O JwToken não consegue vincular com segurança a configuração ML-DSA-44 ao conjunto exato da chave usando os metadados expostos pelo PHP; nenhum identificador ML-DSA está habilitado. Consulte [MLDSA44_IMPLEMENTATION_REPORT.md](MLDSA44_IMPLEMENTATION_REPORT.md).
 
 ## Instalação
 
@@ -94,12 +96,18 @@ Utilize este bloco em middlewares para uniformizar checagens de token e autoriza
 `validateToken()` aplica controles estritos antes de verificar a assinatura:
 
 - `alg` deve existir, nunca pode ser `none` e deve coincidir exatamente com o algoritmo configurado.
+- A configuração mantém a normalização histórica de capitalização por compatibilidade, mas o `alg` recebido no JOSE é comparado estritamente e deve usar a capitalização oficial.
 - `typ` deve ser `JWT`.
+- Nomes de propriedades JSON duplicados são rejeitados no header JOSE e no payload JWT, inclusive quando equivalentes após escapes Unicode JSON.
 - Se `crit` estiver presente, deve ser uma lista não vazia de parâmetros críticos compreendidos. A biblioteca atualmente não implementa extensões críticas; por isso rejeita `crit: []`, `crit: ["b64"]` e declarações semelhantes, mesmo quando o parâmetro está presente no header.
 - A resolução de chaves usa somente o segredo/caminhos locais configurados e o `kid` validado. `jwk`, `jku`, `x5u` e `x5c` não são buscados, processados nem confiados.
 - Header, payload e assinatura aceitam apenas Base64URL sem padding (`A-Z`, `a-z`, `0-9`, `-`, `_`). Espaços, `+`, `/`, `=` e bits finais não canônicos são rejeitados.
 
 `decodeToken()` apenas decodifica o payload. Ele não autentica o token; sempre chame `validateToken()` antes.
+
+### Validação opcional de `sub`
+
+Defina `$jwt->expectedSubject` quando a aplicação exigir um `sub` específico. A comparação é estrita e sensível a maiúsculas, sem `trim`, conversão de tipo, normalização ou interpretação como expressão regular. Quando o valor permanece `null`, tokens sem `sub` continuam compatíveis.
 
 ## Rotação de chaves HMAC (`kid`)
 
@@ -108,15 +116,15 @@ Registre múltiplos segredos e assine novos tokens com a chave atual.
  ```php
  $jwt = new JwToken('segredo-atual', 'HS256');
  $jwt->setHmacKeys([
-     'v1' => 'segredo-legado',
-     'v2' => 'segredo-lancado',
+     'v1' => random_bytes(32),
+     'v2' => random_bytes(32),
  ]);
 
  $token = $jwt->createToken($payload, 120, ['kid' => 'v2']);
  $jwt->validateToken($token);
  ```
 
-Se o header não trouxer `kid`, o segredo passado ao construtor é usado como fallback.
+Se o header não trouxer `kid`, a chave padrão configurada é usada. `kid` desconhecido ou malformado é rejeitado e nunca faz fallback para outra chave.
 
 ## Uso com RSA (RS256, RS384, RS512)
 
@@ -125,6 +133,8 @@ Configure os caminhos das chaves privada e pública e deixe o OpenSSL cuidar da 
 - **RS256** - RSA com SHA-256 (mais comum)
 - **RS384** - RSA com SHA-384 (segurança aumentada)
 - **RS512** - RSA com SHA-512 (máxima segurança)
+
+Todas as variantes RS* rejeitam tipos que não sejam RSA e módulos RSA menores que 2048 bits durante a assinatura e a validação.
 
  ```php
  // Usando RS256
@@ -158,6 +168,266 @@ Configure os caminhos das chaves privada e pública e deixe o OpenSSL cuidar da 
  ```
 
 Armazene chaves RSA de ao menos 2048 bits fora do diretório público (ex.: `storage/keys` ou volume seguro).
+
+## Uso com ES256
+
+ES256 usa a extensão nativa OpenSSL com ECDSA na curva NIST P-256 (`prime256v1`) e SHA-256. As chaves privada e pública devem estar em PEM e usar exatamente essa curva; chaves RSA, Ed25519, secp256k1, P-384 e P-521 são rejeitadas.
+
+```php
+$keyPair = openssl_pkey_new([
+    'private_key_type' => OPENSSL_KEYTYPE_EC,
+    'curve_name' => 'prime256v1',
+]);
+if ($keyPair === false) {
+    throw new RuntimeException('Não foi possível gerar o par P-256.');
+}
+
+openssl_pkey_export($keyPair, $privatePem);
+$details = openssl_pkey_get_details($keyPair);
+$publicPem = $details['key'] ?? null;
+if (!is_string($publicPem)) {
+    throw new RuntimeException('Não foi possível exportar a chave pública P-256.');
+}
+
+file_put_contents(__DIR__ . '/keys/es256.private.pem', $privatePem);
+file_put_contents(__DIR__ . '/keys/es256.public.pem', $publicPem);
+
+$jwt = new JwToken(
+    secretKey: 'não usado para ES256',
+    algorithm: 'ES256',
+    pathPrivateKey: __DIR__ . '/keys/es256.private.pem',
+    pathPublicKey: __DIR__ . '/keys/es256.public.pem'
+);
+
+$token = $jwt->createToken(['sub' => 'usuario-123']);
+$valido = $jwt->validateToken($token);
+```
+
+Para rotação, registre pares PEM correspondentes com `setEcKeyPaths()` e selecione um `kid` validado. A implementação não impõe normalização low-S: preserva a interoperabilidade JOSE aceitando assinaturas ECDSA válidas sem uma política adicional não normativa.
+
+## Uso com ES256K
+
+ES256K é o identificador definido pela RFC 8812 §3.2 para ECDSA usando `secp256k1` e SHA-256. Ele é distinto de ES256, que usa P-256 (`prime256v1`); as chaves das duas curvas não são intercambiáveis. O projeto verifica a identidade exata da curva, além do tamanho, e rejeita chaves P-256, P-384, P-521, RSA e Ed25519.
+
+O backend OpenSSL ativo precisa conseguir gerar e usar `secp256k1`. Isso depende dos provedores carregados e das políticas criptográficas do ambiente. Ao selecionar ES256K, a biblioteca faz uma verificação nativa de capacidade; se a curva estiver indisponível, lança `InvalidArgumentException` explícita. Não há fallback para ES256.
+
+As chaves devem ser arquivos PEM EC em `secp256k1`. O OpenSSL usa DER internamente; a biblioteca converte para o formato JOSE canônico `R || S`, com 32 bytes por componente, validando `1 <= R,S < n` contra a ordem correta de secp256k1. A assinatura tem 64 bytes e o segmento Base64URL sem padding tem 86 caracteres.
+
+```php
+$keyPair = @openssl_pkey_new([
+    'private_key_type' => OPENSSL_KEYTYPE_EC,
+    'curve_name' => 'secp256k1',
+]);
+if ($keyPair === false) {
+    throw new RuntimeException('O backend OpenSSL ativo não consegue gerar chaves secp256k1.');
+}
+
+openssl_pkey_export($keyPair, $privatePem);
+$details = openssl_pkey_get_details($keyPair);
+$publicPem = $details['key'] ?? null;
+if (!is_string($publicPem)) {
+    throw new RuntimeException('Não foi possível exportar a chave pública secp256k1.');
+}
+
+file_put_contents(__DIR__ . '/keys/es256k.private.pem', $privatePem);
+file_put_contents(__DIR__ . '/keys/es256k.public.pem', $publicPem);
+
+$jwt = new JwToken(
+    secretKey: 'não usado para ES256K',
+    algorithm: 'ES256K',
+    pathPrivateKey: __DIR__ . '/keys/es256k.private.pem',
+    pathPublicKey: __DIR__ . '/keys/es256k.public.pem',
+);
+
+$token = $jwt->createToken(['sub' => 'usuario-123']);
+$valido = $jwt->validateToken($token);
+```
+
+Para rotação, use a mesma API ECDSA pública:
+
+```php
+$jwt->setEcKeyPaths(
+    ['atual' => __DIR__ . '/keys/es256k.private.pem'],
+    ['atual' => __DIR__ . '/keys/es256k.public.pem'],
+);
+$token = $jwt->createToken(['sub' => 'usuario-123'], 120, ['kid' => 'atual']);
+$valido = $jwt->validateToken($token);
+```
+
+A verificação aceita assinaturas válidas com `1 <= R,S < n`; low-S não é obrigatório e S não é normalizado silenciosamente. A implementação cobre apenas assinatura e verificação JOSE. Não oferece recovery ID, recuperação de chave pública, formato de transação blockchain ou hash Keccak. Consulte RFC 8812 §3.2 para ES256K, SEC 2 §2.4.1 para os parâmetros e a ordem de secp256k1, e RFC 7518 §3.4 para a representação JOSE ECDSA.
+
+## Uso com EdDSA legado
+
+A [RFC 9864](https://www.rfc-editor.org/rfc/rfc9864.html) deprecia o identificador polimórfico `EdDSA` e recomenda identificadores que especificam completamente o algoritmo. Para novas aplicações, prefira `Ed25519` ou `Ed448`. A [RFC 8037](https://www.rfc-editor.org/rfc/rfc8037.html) define EdDSA com chaves Ed25519 e Ed448. Por compatibilidade, o JwToken aceita `EdDSA` apenas quando a aplicação seleciona explicitamente a curva confiável no construtor; o header continua exigindo exatamente `EdDSA`, sem seleção pelo token ou tamanho da assinatura.
+
+```php
+$jwt = new JwToken(
+    secretKey: 'não usado',
+    algorithm: 'EdDSA',
+    pathPrivateKey: $privateKeyPath,
+    pathPublicKey: $publicKeyPath,
+    edDsaCurve: 'Ed25519', // ou 'Ed448'
+);
+```
+
+O backend, formato/validação das chaves e mapa de rotação `kid` são os mesmos da curva selecionada. Não há alias, fallback nem tentativa do outro algoritmo. A RFC 8037 especifica EdDSA para chaves Ed25519 e Ed448.
+
+## Uso com Ed448
+
+`Ed448` é o identificador JOSE plenamente especificado pela RFC 9864 para o conjunto Ed448 da RFC 8032. É distinto do identificador polimórfico legado `EdDSA`, de Ed25519, X448 e Ed448ph. JwToken passa os bytes originais do signing input JWS a `openssl_sign()` e `openssl_verify()` com digest `0`: Ed448 puro, contexto vazio e SHAKE256 interno. Não há pré-hash, contexto personalizado, conversão DER ou fallback Sodium.
+
+O suporte requer PHP 8.4+, `ext-openssl`, OpenSSL 3+ e um provider ativo que gere, assine e verifique Ed448. A biblioteca testa essas operações ao selecionar o algoritmo e lança `InvalidArgumentException` explícita se indisponível; os outros algoritmos continuam funcionais. Use arquivos PEM de chave privada (normalmente PKCS#8) e pública (SubjectPublicKeyInfo), interpretados pelo OpenSSL. A biblioteca exige o tipo exato Ed448 e rejeita Ed25519, X448, X25519, RSA, DSA e EC.
+
+A seed privada RFC 8032 e a chave pública têm 57 bytes brutos. A assinatura do OpenSSL é usada diretamente: 114 bytes e segmento Base64URL canônico sem padding com 152 caracteres.
+
+```php
+$keyPair = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_ED448]);
+if ($keyPair === false) {
+    throw new RuntimeException('O provider OpenSSL ativo não consegue gerar chaves Ed448.');
+}
+
+if (!openssl_pkey_export($keyPair, $privatePem)) {
+    throw new RuntimeException('Não foi possível exportar a chave privada Ed448.');
+}
+$details = openssl_pkey_get_details($keyPair);
+$publicPem = $details['key'] ?? null;
+if (!is_string($publicPem)) {
+    throw new RuntimeException('Não foi possível exportar a chave pública Ed448.');
+}
+
+file_put_contents(__DIR__ . '/keys/ed448.private.pem', $privatePem);
+file_put_contents(__DIR__ . '/keys/ed448.public.pem', $publicPem);
+
+$jwt = new JwToken(
+    secretKey: 'não usado para Ed448',
+    algorithm: 'Ed448',
+    pathPrivateKey: __DIR__ . '/keys/ed448.private.pem',
+    pathPublicKey: __DIR__ . '/keys/ed448.public.pem',
+);
+$token = $jwt->createToken(['sub' => 'usuario-123']);
+$valido = $jwt->validateToken($token);
+```
+
+A rotação usa `setEd448KeyPaths()` e um `kid` configurado:
+
+```php
+$jwt->setEd448KeyPaths(
+    ['atual' => __DIR__ . '/keys/ed448.private.pem'],
+    ['atual' => __DIR__ . '/keys/ed448.public.pem'],
+);
+$token = $jwt->createToken(['sub' => 'usuario-123'], 120, ['kid' => 'atual']);
+$valido = $jwt->validateToken($token);
+```
+
+As assinaturas Ed448 são determinísticas para o mesmo signing input e chave, e Ed448 não é pós-quântico. A suíte compara os vetores oficiais da RFC 8032 §7.4 para mensagem vazia e não vazia.
+
+## Uso com ES384
+
+ES384 usa ECDSA na curva NIST P-384 (`secp384r1`) com SHA-384. As chaves devem ser PEM de EC e usar exatamente essa curva. A assinatura JOSE possui exatamente 96 bytes: `R` sem sinal com 48 bytes seguido de `S` com 48 bytes; a conversão DER é estrita e valida os componentes contra a ordem do grupo P-384.
+
+```php
+$keyPair = openssl_pkey_new([
+    'private_key_type' => OPENSSL_KEYTYPE_EC,
+    'curve_name' => 'secp384r1',
+]);
+if ($keyPair === false) {
+    throw new RuntimeException('Não foi possível gerar o par P-384.');
+}
+
+openssl_pkey_export($keyPair, $privatePem);
+$details = openssl_pkey_get_details($keyPair);
+$publicPem = $details['key'] ?? null;
+if (!is_string($publicPem)) {
+    throw new RuntimeException('Não foi possível exportar a chave pública P-384.');
+}
+
+file_put_contents(__DIR__ . '/keys/es384.private.pem', $privatePem);
+file_put_contents(__DIR__ . '/keys/es384.public.pem', $publicPem);
+
+$jwt = new JwToken(
+    secretKey: 'não usado para ES384',
+    algorithm: 'ES384',
+    pathPrivateKey: __DIR__ . '/keys/es384.private.pem',
+    pathPublicKey: __DIR__ . '/keys/es384.public.pem'
+);
+
+$token = $jwt->createToken(['sub' => 'usuario-123']);
+$valido = $jwt->validateToken($token);
+```
+
+Use `setEcKeyPaths()` para rotação das chaves ES384. ES384 aceita apenas `secp384r1`; use ES256K explicitamente para `secp256k1`.
+
+## Uso com ES512
+
+ES512 usa ECDSA na curva NIST P-521 (`secp521r1`) com SHA-512. As chaves devem ser PEM de EC e usar exatamente essa curva. A assinatura JOSE possui exatamente 132 bytes: `R` sem sinal com 66 bytes seguido de `S` com 66 bytes. Como P-521 possui 521 bits, os sete bits mais significativos de cada componente devem ser zero; a ordem do grupo também é validada.
+
+```php
+$keyPair = openssl_pkey_new([
+    'private_key_type' => OPENSSL_KEYTYPE_EC,
+    'curve_name' => 'secp521r1',
+]);
+if ($keyPair === false) {
+    throw new RuntimeException('Não foi possível gerar o par P-521.');
+}
+
+openssl_pkey_export($keyPair, $privatePem);
+$details = openssl_pkey_get_details($keyPair);
+$publicPem = $details['key'] ?? null;
+if (!is_string($publicPem)) {
+    throw new RuntimeException('Não foi possível exportar a chave pública P-521.');
+}
+
+file_put_contents(__DIR__ . '/keys/es512.private.pem', $privatePem);
+file_put_contents(__DIR__ . '/keys/es512.public.pem', $publicPem);
+
+$jwt = new JwToken(
+    secretKey: 'não usado para ES512',
+    algorithm: 'ES512',
+    pathPrivateKey: __DIR__ . '/keys/es512.private.pem',
+    pathPublicKey: __DIR__ . '/keys/es512.public.pem'
+);
+
+$token = $jwt->createToken(['sub' => 'usuario-123']);
+$valido = $jwt->validateToken($token);
+```
+
+Use `setEcKeyPaths()` para rotação das chaves ES512. ES512 aceita apenas `secp521r1`; use ES256K explicitamente para `secp256k1`. O vetor ES512 do Apêndice A.4 da RFC 7515 é coberto pela suíte de testes.
+
+## Uso com PS256
+
+PS256 é diferente de RS256: usa RSASSA-PSS, SHA-256 para o hash da mensagem, MGF1 com SHA-256 e salt exatamente de 32 bytes. Aceita chaves RSA em PEM com módulo de pelo menos 2048 bits. O tamanho automático do salt não é utilizado e não há fallback para PKCS#1 v1.5.
+
+```php
+$keyPair = openssl_pkey_new([
+    'private_key_type' => OPENSSL_KEYTYPE_RSA,
+    'private_key_bits' => 2048,
+]);
+if ($keyPair === false) {
+    throw new RuntimeException('Não foi possível gerar o par RSA.');
+}
+
+openssl_pkey_export($keyPair, $privatePem);
+$details = openssl_pkey_get_details($keyPair);
+$publicPem = $details['key'] ?? null;
+if (!is_string($publicPem)) {
+    throw new RuntimeException('Não foi possível exportar a chave pública RSA.');
+}
+
+file_put_contents(__DIR__ . '/keys/ps256.private.pem', $privatePem);
+file_put_contents(__DIR__ . '/keys/ps256.public.pem', $publicPem);
+
+$jwt = new JwToken(
+    secretKey: 'não usado para PS256',
+    algorithm: 'PS256',
+    pathPrivateKey: __DIR__ . '/keys/ps256.private.pem',
+    pathPublicKey: __DIR__ . '/keys/ps256.public.pem'
+);
+
+$token = $jwt->createToken(['sub' => 'usuario-123']);
+$valido = $jwt->validateToken($token);
+```
+
+PS256, PS384 e PS512 usam a mesma API de rotação `setRsaKeyPaths()` do RS256. Cada variante fixa seu próprio hash, MGF1 e salt de 32, 48 e 64 bytes. `kid` desconhecido ou malformado é rejeitado e não pode selecionar uma chave de fallback. PS512 não oferece 512 bits de segurança; o nome identifica o uso de SHA-512 na família JOSE.
 
 ### Workflow de rotação RSA
 
@@ -197,9 +467,11 @@ Toda geração garante `jti` e, se um revocation store estiver configurado, ela 
 
 Substitua `InMemory` por Redis ou banco de dados em produção. Revogue tokens assim que detectar vazamentos.
 
+A revogação usa somente o `jti` recebido pelo `RevocationStoreInterface`; como a interface não recebe `iss`, aplicações com múltiplos emissores devem namespacear os `jti`. Revogação não é prevenção de replay. Para exigir `jti` válido de 16 a 128 caracteres quando houver store, use `$jwt->setRequireJtiForRevocation(true)`. Exceções do backend fazem a validação falhar de forma fechada com erro genérico.
+
 ## Auditoria de segurança e escopo de conformidade
 
-Foi realizada uma auditoria defensiva do código-fonte de `src/JwToken.php` em **02/12/2026**, focada nos requisitos de processamento JWS/JWT relevantes à RFC 7515 §4.1.11 e à canonicalidade de Base64URL.
+Foi realizada uma auditoria defensiva global do código-fonte de `src/JwToken.php` em **04/12/2026**, cobrindo a RFC 7515 §4.1.11, a canonicalidade de Base64URL, os tamanhos mínimos de chaves HMAC, a validação dos módulos RSA de RS*, ECDSA P-521 e o isolamento dos parâmetros RSA-PSS PS256/PS384/PS512.
 
 A auditoria verificou:
 
@@ -281,7 +553,11 @@ Os workflows do GitHub Actions executam instalação de dependências, análise 
 Biblioteca em PHP para criação, assinatura e validação de JSON Web Tokens (JWT), com suporte a:
 
 - HMAC (HS256, HS384, HS512)
-- RSA (RS256)
+- RSA (RS256, RS384, RS512)
+ - RSA-PSS PS256/PS384/PS512 (SHA/MGF1 explícitos e salt de 32/48/64 bytes)
+ - ECDSA ES256/ES256K/ES384/ES512 (P-256/secp256k1/P-384/P-521 com SHA-256/SHA-256/SHA-384/SHA-512)
+ - Ed448 puro via OpenSSL 3; Ed25519 permanece no Sodium
+ - EdDSA legado com curva Ed25519/Ed448 escolhida pela aplicação; prefira identificadores plenamente especificados conforme RFC 9864
 - Claims de tempo (`exp`, `nbf`, `iat`) e de contexto (`iss`, `aud`)
 - `jti` (ID único de token) e integração opcional com revogação
 
@@ -295,10 +571,24 @@ Via Composer:
 composer require omegaalfa/jwtoken
 ```
 
+`ext-sodium` é opcional e necessária para `Ed25519` e para `EdDSA` configurado com Ed25519. Ed448 usa `ext-openssl`, exige PHP 8.4+, OpenSSL 3+ e suporte no provider ativo; EdDSA é legado/depreciado e requer curva Ed25519 ou Ed448 definida pela aplicação; se indisponível, falha explicitamente sem fallback. As chaves PEM são interpretadas e validadas pelo OpenSSL. ES256K também depende do provider ativo. PS256, PS384 e PS512 exigem PHP 8.6+ com a API OpenSSL de seis parâmetros para RSA-PSS.
+
 ## Conceitos e recursos
 
 - **Algoritmos HMAC (HS256/384/512)** via `hash_hmac`, com mapeamento interno para `sha256`, `sha384`, `sha512`.
-- **RS256** via `openssl_sign` / `openssl_verify`, usando arquivos de chave privada/pública.
+- **RSA (RS256/384/512)** via `openssl_sign` / `openssl_verify`, usando arquivos PEM de chave privada/pública.
+- **PS256** via OpenSSL RSA-PSS nativo, com SHA-256, MGF1-SHA-256 e salt de 32 bytes.
+- **PS384** via OpenSSL RSA-PSS nativo, com SHA-384, MGF1-SHA-384 e salt de 48 bytes.
+- **PS512** via OpenSSL RSA-PSS nativo, com SHA-512, MGF1-SHA-512 e salt de 64 bytes.
+- **ES256** via `openssl_sign` / `openssl_verify`, com conversão rigorosa DER↔JOSE e validação da curva P-256.
+- **ES256K** via `openssl_sign` / `openssl_verify`, com `secp256k1`, SHA-256, conversão rigorosa DER↔JOSE e validação da ordem do grupo.
+- **ES256K** via OpenSSL nativo, ECDSA em `secp256k1` com SHA-256, conversão rigorosa DER↔JOSE e assinatura JOSE `R || S` de 64 bytes; requer suporte da curva no backend ativo.
+- **ES384** via `openssl_sign` / `openssl_verify`, com conversão rigorosa DER↔JOSE, validação da curva P-384 e assinaturas JOSE de 96 bytes.
+- **ES512** via `openssl_sign` / `openssl_verify`, com conversão rigorosa DER↔JOSE, validação da curva P-521 e assinaturas JOSE de 132 bytes.
+- **Ed25519** via `sodium_crypto_sign_detached` / `sodium_crypto_sign_verify_detached`, usando arquivos binários brutos de 64 bytes (privada) e 32 bytes (pública).
+- **Ed448** via `openssl_sign` / `openssl_verify` com algoritmo `0`, Ed448 puro, contexto vazio e assinatura JOSE de 114 bytes.
+- **EdDSA legado** exige curva Ed25519 ou Ed448 explicitamente configurada; a biblioteca não a infere do token e recomenda os identificadores plenamente especificados para novas aplicações.
+- **Requisito**: Ed448 requer PHP 8.4+ e OpenSSL 3 com suporte Ed448 no provider ativo; PS256, PS384 e PS512 requerem PHP 8.6+ com API OpenSSL de seis parâmetros para RSA-PSS.
 - **Claims suportadas:**
   - `exp` (expiração) – validada automaticamente.
   - `nbf` (not before) – rejeita tokens usados antes do tempo.
@@ -359,8 +649,8 @@ $jwt = new JwToken($fallbackSecret, 'HS256');
 
 // Registra múltiplos segredos identificados por kid
 $jwt->setHmacKeys([
-    'v1' => 'segredo-antigo',
-    'v2' => 'segredo-atual',
+    'v1' => random_bytes(32),
+    'v2' => random_bytes(32),
 ]);
 
 // Ao criar tokens novos, use sempre o kid da chave atual

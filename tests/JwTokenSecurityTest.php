@@ -61,6 +61,18 @@ final class JwTokenSecurityTest extends TestCase
         return $signingInput . '.' . $encodedSignature;
     }
 
+    private function createHmacTokenFromJson(
+        string $headerJson,
+        string $payloadJson,
+        string $secret = self::SECRET,
+    ): string {
+        $encodedHeader = $this->base64UrlEncode($headerJson);
+        $encodedPayload = $this->base64UrlEncode($payloadJson);
+        $signingInput = $encodedHeader . '.' . $encodedPayload;
+
+        return $signingInput . '.' . $this->base64UrlEncode(hash_hmac('sha256', $signingInput, $secret, true));
+    }
+
     private function base64UrlEncode(string $value): string
     {
         return rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
@@ -82,11 +94,11 @@ final class JwTokenSecurityTest extends TestCase
     /**
      * @return array{private: string, public: string}
      */
-    private function createRsaKeyPair(): array
+    private function createRsaKeyPair(int $bits = 2048): array
     {
         $resource = openssl_pkey_new([
             'private_key_type' => OPENSSL_KEYTYPE_RSA,
-            'private_key_bits' => 2048,
+            'private_key_bits' => $bits,
         ]);
         $this->assertNotFalse($resource);
 
@@ -169,6 +181,177 @@ final class JwTokenSecurityTest extends TestCase
             $this->expectException(InvalidArgumentException::class);
             new JwToken($pem, 'HS256');
         }
+    }
+
+    public function testHmacRotationRejectsWeakSecrets(): void
+    {
+        foreach (['HS256' => 31, 'HS384' => 47, 'HS512' => 63] as $algorithm => $length) {
+            $jwt = new JwToken(str_repeat('s', 64), $algorithm);
+
+            try {
+                $jwt->setHmacKeys(['v1' => str_repeat('a', $length)]);
+                self::fail("Weak $algorithm rotation key was accepted.");
+            } catch (InvalidArgumentException $exception) {
+                self::assertStringContainsString('HMAC secret must be at least', $exception->getMessage());
+            }
+        }
+    }
+
+    public function testRsaAlgorithmsRejectRsaKeysBelow2048Bits(): void
+    {
+        $keys = $this->createRsaKeyPair(1024);
+
+        foreach (['RS256', 'RS384', 'RS512'] as $algorithm) {
+            $jwt = new JwToken('unused', $algorithm, $keys['private'], $keys['public']);
+
+            try {
+                $jwt->createToken(['sub' => 'user-123']);
+                self::fail("Weak $algorithm RSA key was accepted.");
+            } catch (Throwable $exception) {
+                self::assertStringContainsString('Authentication configuration error', $exception->getMessage());
+            }
+        }
+    }
+
+    public function testNonObjectJsonHeaderUsesGenericValidationError(): void
+    {
+        $encode = fn (string $value): string => rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
+        $payload = $encode(json_encode(['exp' => time() + 60], JSON_THROW_ON_ERROR));
+
+        $this->assertGenericValidationException(
+            fn (): bool => $this->jwt->validateToken($encode('null') . '.' . $payload . '.AA'),
+        );
+    }
+
+    public function testDuplicateJosePropertiesAreRejectedAfterValidSigning(): void
+    {
+        $payload = json_encode([
+            'sub' => 'user-123',
+            'exp' => time() + 120,
+            'iat' => time(),
+            'jti' => str_repeat('a', 16),
+            'iss' => self::ISSUER,
+            'aud' => self::AUDIENCE,
+        ], JSON_THROW_ON_ERROR);
+
+        $headers = [
+            '{"alg":"HS256","alg":"HS256","typ":"JWT"}',
+            '{"alg":"HS256","kid":"known","kid":"known","typ":"JWT"}',
+            '{"alg":"HS256","typ":"JWT","typ":"JWT"}',
+            '{"alg":"HS256","crit":["b64"],"crit":["b64"],"typ":"JWT"}',
+            '{"alg":"HS256","b64":true,"b64":true,"typ":"JWT"}',
+            '{"alg":"HS256","\\u0061lg":"HS256","typ":"JWT"}',
+        ];
+
+        $this->jwt->setHmacKeys(['known' => self::SECRET]);
+        foreach ($headers as $header) {
+            $token = $this->createHmacTokenFromJson($header, $payload);
+            $this->assertGenericValidationException(fn (): bool => $this->jwt->validateToken($token));
+        }
+    }
+
+    public function testDuplicatePayloadPropertiesAreRejectedAfterValidSigning(): void
+    {
+        $payloads = [
+            '{"sub":"user-123","sub":"user-123","exp":' . (time() + 120) . ',"iat":' . time() . ',"jti":"aaaaaaaaaaaaaaaa","iss":"' . self::ISSUER . '","aud":"' . self::AUDIENCE . '"}',
+            '{"sub":"user-123","exp":' . (time() + 120) . ',"exp":' . (time() + 120) . ',"iat":' . time() . ',"jti":"aaaaaaaaaaaaaaaa","iss":"' . self::ISSUER . '","aud":"' . self::AUDIENCE . '"}',
+            '{"sub":"user-123","exp":' . (time() + 120) . ',"iat":' . time() . ',"jti":"aaaaaaaaaaaaaaaa","jti":"bbbbbbbbbbbbbbbb","iss":"' . self::ISSUER . '","aud":"' . self::AUDIENCE . '"}',
+            '{"sub":"user-123","exp":' . (time() + 120) . ',"iat":' . time() . ',"iss":"' . self::ISSUER . '","aud":"' . self::AUDIENCE . '","custom":{"x":1,"x":2}}',
+            '{"sub":"user-123","exp":' . (time() + 120) . ',"iat":' . time() . ',"iss":"' . self::ISSUER . '","aud":"' . self::AUDIENCE . '","items":[{"x":1,"x":2}]}',
+        ];
+
+        foreach ($payloads as $payload) {
+            $token = $this->createHmacTokenFromJson('{"alg":"HS256","typ":"JWT"}', $payload);
+            $this->assertGenericValidationException(fn (): bool => $this->jwt->validateToken($token));
+        }
+    }
+
+    public function testDistinctObjectsAndJsonLikeStringsRemainValid(): void
+    {
+        $payload = '{"sub":"user-123","exp":' . (time() + 120) . ',"iat":' . time() . ',"jti":"aaaaaaaaaaaaaaaa","iss":"' . self::ISSUER . '","aud":"' . self::AUDIENCE . '","objects":[{"x":1},{"x":2}],"text":"{\\"x\\":1,\\"x\\":2}"}';
+        $token = $this->createHmacTokenFromJson('{"alg":"HS256","typ":"JWT"}', $payload);
+
+        self::assertTrue($this->jwt->validateToken($token));
+    }
+
+    public function testMalformedJsonStillUsesGenericValidationError(): void
+    {
+        $token = $this->createHmacTokenFromJson('{"alg":"HS256","typ":"JWT"}', '{"sub":');
+
+        $this->assertGenericValidationException(fn (): bool => $this->jwt->validateToken($token));
+    }
+
+    public function testExpectedSubjectIsOptionalAndStrict(): void
+    {
+        $matching = $this->createHmacToken(['alg' => 'HS256', 'typ' => 'JWT'], ['sub' => 'user-123']);
+        self::assertTrue($this->jwt->validateToken($matching));
+
+        $this->jwt->expectedSubject = 'user-123';
+        self::assertTrue($this->jwt->validateToken($matching));
+
+        foreach ([
+            ['sub' => 'User-123'],
+            ['sub' => ' user-123'],
+            ['sub' => 123],
+            ['sub' => true],
+            ['sub' => ['user-123']],
+            ['sub' => null],
+        ] as $claims) {
+            self::assertFalse($this->jwt->validateToken($this->createHmacToken(['alg' => 'HS256', 'typ' => 'JWT'], $claims)));
+        }
+    }
+
+    public function testExpectedSubjectRejectsMissingSubjectAndAcceptsUnicode(): void
+    {
+        $this->jwt->expectedSubject = 'usuário-123';
+        self::assertTrue($this->jwt->validateToken($this->createHmacToken(
+            ['alg' => 'HS256', 'typ' => 'JWT'],
+            ['sub' => 'usuário-123'],
+        )));
+
+        $payload = '{"exp":' . (time() + 120) . ',"iat":' . time() . ',"jti":"aaaaaaaaaaaaaaaa","iss":"' . self::ISSUER . '","aud":"' . self::AUDIENCE . '"}';
+        $this->assertFalse($this->jwt->validateToken($this->createHmacTokenFromJson('{"alg":"HS256","typ":"JWT"}', $payload)));
+    }
+
+    public function testNonCanonicalAlgorithmHeaderIsRejected(): void
+    {
+        foreach (['hs256', 'Hs256', 'RS256 ', "HS256\n", 'unknown'] as $algorithm) {
+            $token = $this->createHmacToken(['alg' => $algorithm, 'typ' => 'JWT']);
+            $this->assertGenericValidationException(fn (): bool => $this->jwt->validateToken($token));
+        }
+    }
+
+    public function testMandatoryRevocationRequiresValidJti(): void
+    {
+        $this->jwt->revocationStore = new \Omegaalfa\Jwtoken\InMemoryRevocationStore();
+        $this->jwt->setRequireJtiForRevocation(true);
+
+        $payloadWithoutJti = '{"sub":"user-123","exp":' . (time() + 120) . ',"iat":' . time() . ',"iss":"' . self::ISSUER . '","aud":"' . self::AUDIENCE . '"}';
+        self::assertFalse($this->jwt->validateToken($this->createHmacTokenFromJson('{"alg":"HS256","typ":"JWT"}', $payloadWithoutJti)));
+
+        foreach (['', 123, true, str_repeat('a', 15), str_repeat('a', 129)] as $jti) {
+            $claims = ['jti' => $jti];
+            self::assertFalse($this->jwt->validateToken($this->createHmacToken(['alg' => 'HS256', 'typ' => 'JWT'], $claims)));
+        }
+
+        self::assertTrue($this->jwt->validateToken($this->createHmacToken(
+            ['alg' => 'HS256', 'typ' => 'JWT'],
+            ['jti' => str_repeat('a', 16)],
+        )));
+    }
+
+    public function testRevocationStoreExceptionsFailClosedWithGenericError(): void
+    {
+        $this->jwt->revocationStore = new class () implements \Omegaalfa\Jwtoken\RevocationStoreInterface {
+            public function isRevoked(string $jti): bool
+            {
+                throw new RuntimeException('backend unavailable');
+            }
+        };
+
+        $this->assertGenericValidationException(fn (): bool => $this->jwt->validateToken(
+            $this->createHmacToken(['alg' => 'HS256', 'typ' => 'JWT']),
+        ));
     }
 
     public function testUnknownKidDoesNotFallBackToDefaultHmacSecret(): void

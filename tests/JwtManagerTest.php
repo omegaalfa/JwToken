@@ -195,8 +195,8 @@ class JwtManagerTest extends TestCase
 
         // registra duas chaves diferentes
         $jwt->setHmacKeys([
-            'v1' => 'secret_v1',
-            'v2' => 'secret_v2',
+            'v1' => str_repeat('1', 32),
+            'v2' => str_repeat('2', 32),
         ]);
 
         $payload = ['user_id' => 1];
@@ -218,7 +218,7 @@ class JwtManagerTest extends TestCase
         $emissor->expectedIssuer = $issuer;
         $emissor->expectedAudience = $audience;
         $emissor->setHmacKeys([
-            'v1' => 'secret_v1',
+            'v1' => str_repeat('1', 32),
         ]);
 
         $payload = [
@@ -234,7 +234,7 @@ class JwtManagerTest extends TestCase
         $validador->expectedIssuer = $issuer;
         $validador->expectedAudience = $audience;
         $validador->setHmacKeys([
-            'v1' => 'secret_v1_alterada',
+            'v1' => str_repeat('3', 32),
         ]);
 
         $this->assertFalse($validador->validateToken($token));
@@ -242,7 +242,7 @@ class JwtManagerTest extends TestCase
 
     public function testAlgMismatchThrowsException(): void
     {
-        $secret = 'this-is-a-secure-32-byte-secret-key-for-testing';
+        $secret = str_repeat('s', 64);
 
         $jwtHs256 = new JwToken($secret, 'HS256');
         $payload = ['user_id' => 1];
@@ -483,7 +483,7 @@ class JwtManagerTest extends TestCase
 
     public function testHS384Algorithm(): void
     {
-        $jwt = new JwToken('this-is-a-secure-32-byte-secret-hs384-key', 'HS384');
+        $jwt = new JwToken(str_repeat('s', 48), 'HS384');
 
         $payload = ['user_id' => 99];
         $token = $jwt->createToken($payload);
@@ -493,7 +493,7 @@ class JwtManagerTest extends TestCase
 
     public function testHS512Algorithm(): void
     {
-        $jwt = new JwToken('this-is-a-secure-32-byte-secret-hs512-key', 'HS512');
+        $jwt = new JwToken(str_repeat('s', 64), 'HS512');
 
         $payload = ['user_id' => 88];
         $token = $jwt->createToken($payload);

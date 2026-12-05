@@ -395,7 +395,7 @@ class Stream implements StreamInterface
             throw new RuntimeException('Stream is not readable.');
         }
 
-        $data = fgetcsv($this->resource);
+        $data = fgetcsv($this->resource, null, ',', '"', '\\');
 
         if (!is_array($data)) {
             return [];

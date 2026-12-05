@@ -1,6 +1,6 @@
 {
   "name": "omegaalfa/jwtoken",
-  "description": "A small, security-focused JWT library for PHP 8.4+ supporting HS256/384/512 and RS256.",
+  "description": "A security-focused PHP 8.4+ JWT library supporting HMAC, RSA, RSA-PSS, ECDSA, Ed25519, Ed448 and explicitly configured legacy EdDSA.",
   "type": "library",
   "license": "MIT",
   "keywords": [
@@ -13,6 +13,16 @@
     "hs384",
     "hs512",
     "rs256",
+    "ps256",
+    "ps384",
+    "ps512",
+    "es256",
+    "es256k",
+    "es384",
+    "es512",
+    "ed25519",
+    "ed448",
+    "eddsa",
     "php8"
   ],
   "authors": [
@@ -42,11 +52,14 @@
     "phpstan/phpstan": "^2.1",
     "friendsofphp/php-cs-fixer": "^3.56"
   },
+  "suggest": {
+    "ext-sodium": "Required for Ed25519 and legacy EdDSA configured with Ed25519"
+  },
   "scripts": {
     "test": "phpunit --no-coverage",
     "test-coverage": "@php -d xdebug.mode=coverage vendor/bin/phpunit -c phpunit.xml.dist --coverage-html=coverage --coverage-text",
     "quality:stan": "phpstan analyse --configuration=phpstan.neon --no-progress --debug",
-    "quality:cs": "@php tools/php-cs-fixer.php fix --dry-run --diff --allow-risky=yes --config=.php-cs-fixer.php",
+    "quality:cs": "@php tools/php-cs-fixer.php fix --dry-run --diff --allow-risky=yes --sequential --config=.php-cs-fixer.php",
     "quality:fix": "@php tools/php-cs-fixer.php fix --allow-risky=yes --config=.php-cs-fixer.php",
     "quality:mutation": [
       "Composer\\Config::disableProcessTimeout",
