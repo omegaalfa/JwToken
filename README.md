@@ -6,7 +6,23 @@ JwToken is a PHP library for explicit JWT signing, verification and Claims Set v
   <a href="https://github.com/omegaalfa/jwtoken/actions/workflows/ci.yaml"><img src="https://github.com/omegaalfa/jwtoken/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/omegaalfa/jwtoken" alt="MIT license"></a>
   <a href="composer.json"><img src="https://img.shields.io/badge/PHP-8.6%2B-777BB4" alt="PHP 8.6 or newer"></a>
+  <a href="https://packagist.org/packages/omegaalfa/jwtoken"><img src="https://img.shields.io/packagist/v/omegaalfa/jwtoken.svg" alt="Latest stable version"></a>
+  <a href="https://packagist.org/packages/omegaalfa/jwtoken"><img src="https://img.shields.io/packagist/dm/omegaalfa/jwtoken.svg" alt="Monthly downloads"></a>
 </p>
+
+[Português](docs/README_pt.md)
+
+## Contents
+
+- [Features](#features)
+- [Requirements and installation](#requirements)
+- [Quick start](#quick-start)
+- [Supported JOSE identifiers](#supported-jose-identifiers)
+- [Configuration and key rotation](#configuration-and-key-rotation)
+- [Claims and revocation](#claims-and-validation-policies)
+- [Security model](#security-model)
+- [Benchmarks](#benchmarks)
+- [Migration and development](#migration-to-200)
 
 The library keeps algorithm selection, key sources and validation policies explicit. It uses PHP's native OpenSSL API for asymmetric algorithms and Sodium for Ed25519 when that extension is available.
 
@@ -22,8 +38,10 @@ The library keeps algorithm selection, key sources and validation policies expli
 
 - PHP `^8.6`
 - `ext-openssl`
-- `psr/http-message` `^1.1 || ^2.0`
+- `psr/http-message` `^2.0`
 - `ext-sodium` only when using `Ed25519` or legacy `EdDSA` configured for `Ed25519`
+
+No third-party cryptographic library is required. `psr/http-message` is a required runtime dependency for the documented stream types; it is not a cryptographic backend.
 
 Ed448 requires an active OpenSSL 3 provider. RSA-PSS uses the native PHP 8.6 OpenSSL API with explicit digest, MGF1 and salt parameters. ES256K also depends on provider and crypto-policy support for secp256k1. Unsupported backends fail explicitly; there is no fallback to another algorithm.
 
@@ -47,7 +65,7 @@ require __DIR__ . '/vendor/autoload.php';
 
 use Omegaalfa\Jwtoken\JwToken;
 
-$jwt = new JwToken(str_repeat('s', 32), 'HS256');
+$jwt = new JwToken(random_bytes(32), 'HS256');
 $jwt->expectedIssuer = 'https://auth.example.com';
 $jwt->expectedAudience = 'example-api';
 $token = $jwt->createToken(['iss' => 'https://auth.example.com', 'aud' => 'example-api', 'sub' => 'user-123']);
@@ -59,11 +77,13 @@ if (!$jwt->validateToken($token)) {
 $claims = $jwt->decodeToken($token);
 ```
 
-`validateToken()` returns `true` for a valid token and `false` for a cryptographically invalid signature or an unsatisfied claim policy. Malformed or unsupported input raises `InvalidArgumentException` with the generic `Invalid token.` message. `decodeToken()` returns the Claims Set as an array and raises when the compact token is malformed.
+`validateToken()` returns `true` for a valid token and `false` for a cryptographically invalid signature or an unsatisfied claim policy. Malformed or unsupported input raises `InvalidArgumentException` with the generic `Invalid token.` message. `decodeToken()` returns the Claims Set as an array and raises when the compact token is malformed; it does not verify the signature and must never replace `validateToken()` at an authentication or authorization boundary.
+
+The quick-start secret is generated only for the example process. Production applications must load a persistent high-entropy secret from a secret manager or protected environment/configuration store, and must not regenerate it on every request.
 
 ## Supported JOSE identifiers
 
-The library supports exactly 16 JOSE identifiers. `EdDSA` is one legacy identifier with two explicitly configured curve options.
+The library supports 16 JOSE identifiers across 17 algorithm configurations. `EdDSA` is one legacy identifier with two explicitly configured curve options.
 
 | Identifier | Backend and parameters | Key and signature requirements |
 | --- | --- | --- |
@@ -106,6 +126,46 @@ When signing, pass a `kid` through the `options` array of `createToken()`. Durin
 
 The public key-path properties remain readable but are no longer publicly writable in 2.0.0. Private keys are never part of the public-key cache.
 
+This complete example generates temporary RSA material for demonstration, signs with a configured `kid`, verifies the token and removes the files. Production applications should use persistent, access-controlled key files or an application-owned key-management integration instead.
+
+```php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Omegaalfa\Jwtoken\JwToken;
+
+$key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);
+if (!$key instanceof OpenSSLAsymmetricKey || !openssl_pkey_export($key, $privatePem)) {
+    throw new RuntimeException('Unable to create temporary RSA key.');
+}
+$details = openssl_pkey_get_details($key);
+$publicPem = is_array($details) && is_string($details['key'] ?? null) ? $details['key'] : null;
+if ($publicPem === null) {
+    throw new RuntimeException('Unable to export temporary RSA public key.');
+}
+$privatePath = tempnam(sys_get_temp_dir(), 'jwtoken-private-');
+$publicPath = tempnam(sys_get_temp_dir(), 'jwtoken-public-');
+if (!is_string($privatePath) || !is_string($publicPath)) {
+    throw new RuntimeException('Unable to create temporary key paths.');
+}
+file_put_contents($privatePath, $privatePem);
+file_put_contents($publicPath, $publicPem);
+
+try {
+    $jwt = new JwToken('', 'RS256', $privatePath, $publicPath);
+    $jwt->setRsaKeyPaths(['primary' => $privatePath], ['primary' => $publicPath]);
+    $token = $jwt->createToken(['sub' => 'asymmetric-example'], options: ['kid' => 'primary']);
+    if (!$jwt->validateToken($token)) {
+        throw new RuntimeException('Temporary RSA token did not validate.');
+    }
+} finally {
+    unlink($privatePath);
+    unlink($publicPath);
+}
+```
+
 ## Claims and validation policies
 
 | Policy | Public API | Behavior |
@@ -134,7 +194,7 @@ use Omegaalfa\Jwtoken\InMemoryRevocationStore;
 use Omegaalfa\Jwtoken\JwToken;
 
 $jti = 'revoked-token-0001';
-$jwt = new JwToken(str_repeat('s', 32), 'HS256');
+$jwt = new JwToken(random_bytes(32), 'HS256');
 $token = $jwt->createToken(['jti' => $jti]);
 $jwt->revocationStore = new InMemoryRevocationStore([$jti]);
 $jwt->setRequireJtiForRevocation(true);
@@ -144,7 +204,7 @@ if ($jwt->validateToken($token)) {
 }
 ```
 
-Use an application-owned implementation for persistent or distributed revocation. This library does not provide replay prevention, rate limiting, identity management or authorization decisions.
+Use an application-owned implementation for persistent or distributed revocation. The example secret is process-local and must not be used as production key storage. This library does not provide replay prevention, rate limiting, identity management or authorization decisions.
 
 ## Security model
 

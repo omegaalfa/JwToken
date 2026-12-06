@@ -6,7 +6,23 @@ JwToken é uma biblioteca PHP para assinatura, verificação e validação expl�
   <a href="https://github.com/omegaalfa/jwtoken/actions/workflows/ci.yaml"><img src="https://github.com/omegaalfa/jwtoken/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
   <a href="../LICENSE"><img src="https://img.shields.io/github/license/omegaalfa/jwtoken" alt="Licença MIT"></a>
   <a href="../composer.json"><img src="https://img.shields.io/badge/PHP-8.6%2B-777BB4" alt="PHP 8.6 ou superior"></a>
+  <a href="https://packagist.org/packages/omegaalfa/jwtoken"><img src="https://img.shields.io/packagist/v/omegaalfa/jwtoken.svg" alt="Última versão estável"></a>
+  <a href="https://packagist.org/packages/omegaalfa/jwtoken"><img src="https://img.shields.io/packagist/dm/omegaalfa/jwtoken.svg" alt="Downloads mensais"></a>
 </p>
+
+[English](../README.md)
+
+## Conteúdo
+
+- [Recursos](#recursos)
+- [Requisitos e instalação](#requisitos)
+- [Início rápido](#início-rápido)
+- [Identificadores JOSE](#identificadores-jose-suportados)
+- [Configuração e rotação de chaves](#configuração-e-rotação-de-chaves)
+- [Claims e revogação](#claims-e-políticas-de-validação)
+- [Modelo de segurança](#modelo-de-segurança)
+- [Benchmarks](#benchmarks)
+- [Migração e desenvolvimento](#migração-para-200)
 
 A biblioteca mantém explícitas a seleção do algoritmo, as fontes das chaves e as políticas de validação. Usa a API OpenSSL nativa do PHP para algoritmos assimétricos e Sodium para Ed25519 quando essa extensão está disponível.
 
@@ -22,8 +38,10 @@ A biblioteca mantém explícitas a seleção do algoritmo, as fontes das chaves 
 
 - PHP `^8.6`
 - `ext-openssl`
-- `psr/http-message` `^1.1 || ^2.0`
+- `psr/http-message` `^2.0`
 - `ext-sodium` somente para `Ed25519` ou `EdDSA` legado configurado com `Ed25519`
+
+Nenhuma biblioteca criptográfica de terceiros é necessária. `psr/http-message` é uma dependência de runtime obrigatória para os tipos de stream documentados; não é um backend criptográfico.
 
 Ed448 exige um provider OpenSSL 3 ativo. RSA-PSS usa a API OpenSSL nativa do PHP 8.6, com digest, MGF1 e salt explícitos. ES256K também depende do provider ativo e da política criptográfica para secp256k1. Backends indisponíveis falham explicitamente; não há fallback para outro algoritmo.
 
@@ -47,7 +65,7 @@ require __DIR__ . '/vendor/autoload.php';
 
 use Omegaalfa\Jwtoken\JwToken;
 
-$jwt = new JwToken(str_repeat('s', 32), 'HS256');
+$jwt = new JwToken(random_bytes(32), 'HS256');
 $jwt->expectedIssuer = 'https://auth.example.com';
 $jwt->expectedAudience = 'example-api';
 $token = $jwt->createToken(['iss' => 'https://auth.example.com', 'aud' => 'example-api', 'sub' => 'usuario-123']);
@@ -59,11 +77,13 @@ if (!$jwt->validateToken($token)) {
 $claims = $jwt->decodeToken($token);
 ```
 
-`validateToken()` retorna `true` para um token válido e `false` para uma assinatura criptograficamente inválida ou uma política de claims não satisfeita. Entrada malformada ou não suportada lança `InvalidArgumentException` com a mensagem genérica `Invalid token.`. `decodeToken()` retorna o Claims Set como array e lança exceção quando o token compacto é malformado.
+`validateToken()` retorna `true` para um token válido e `false` para uma assinatura criptograficamente inválida ou uma política de claims não satisfeita. Entrada malformada ou não suportada lança `InvalidArgumentException` com a mensagem genérica `Invalid token.`. `decodeToken()` retorna o Claims Set como array e lança exceção quando o token compacto é malformado; ele não verifica a assinatura e nunca deve substituir `validateToken()` em uma fronteira de autenticação ou autorização.
+
+O segredo do início rápido é gerado apenas para o processo do exemplo. Em produção, carregue um segredo persistente e de alta entropia a partir de um secret manager ou de um armazenamento protegido de ambiente/configuração; não o gere novamente a cada requisição.
 
 ## Identificadores JOSE suportados
 
-A biblioteca suporta exatamente 16 identificadores JOSE. `EdDSA` é um identificador legado com duas opções de curva configuradas explicitamente.
+A biblioteca suporta 16 identificadores JOSE em 17 configurações de algoritmo. `EdDSA` é um identificador legado com duas opções de curva configuradas explicitamente.
 
 | Identificador | Backend e parâmetros | Requisitos de chave e assinatura |
 | --- | --- | --- |
@@ -106,6 +126,46 @@ Ao assinar, passe `kid` pelo array `options` de `createToken()`. Na verificaçã
 
 As propriedades públicas dos caminhos continuam legíveis, mas não podem mais ser escritas publicamente na versão 2.0.0. Chaves privadas nunca entram no cache de chaves públicas.
 
+Este exemplo completo gera material RSA temporário para demonstração, assina com um `kid` configurado, valida o token e remove os arquivos. Em produção, use arquivos persistentes e protegidos ou uma integração própria de gerenciamento de chaves em vez de gerar chaves durante a execução.
+
+```php
+<?php
+declare(strict_types=1);
+
+require __DIR__ . '/vendor/autoload.php';
+
+use Omegaalfa\Jwtoken\JwToken;
+
+$key = openssl_pkey_new(['private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048]);
+if (!$key instanceof OpenSSLAsymmetricKey || !openssl_pkey_export($key, $privatePem)) {
+    throw new RuntimeException('Não foi possível criar a chave RSA temporária.');
+}
+$details = openssl_pkey_get_details($key);
+$publicPem = is_array($details) && is_string($details['key'] ?? null) ? $details['key'] : null;
+if ($publicPem === null) {
+    throw new RuntimeException('Não foi possível exportar a chave pública RSA temporária.');
+}
+$privatePath = tempnam(sys_get_temp_dir(), 'jwtoken-private-');
+$publicPath = tempnam(sys_get_temp_dir(), 'jwtoken-public-');
+if (!is_string($privatePath) || !is_string($publicPath)) {
+    throw new RuntimeException('Não foi possível criar os caminhos temporários.');
+}
+file_put_contents($privatePath, $privatePem);
+file_put_contents($publicPath, $publicPem);
+
+try {
+    $jwt = new JwToken('', 'RS256', $privatePath, $publicPath);
+    $jwt->setRsaKeyPaths(['primary' => $privatePath], ['primary' => $publicPath]);
+    $token = $jwt->createToken(['sub' => 'exemplo-assimetrico'], options: ['kid' => 'primary']);
+    if (!$jwt->validateToken($token)) {
+        throw new RuntimeException('O token RSA temporário não foi validado.');
+    }
+} finally {
+    unlink($privatePath);
+    unlink($publicPath);
+}
+```
+
 ## Claims e políticas de validação
 
 | Política | API pública | Comportamento |
@@ -134,7 +194,7 @@ use Omegaalfa\Jwtoken\InMemoryRevocationStore;
 use Omegaalfa\Jwtoken\JwToken;
 
 $jti = 'revoked-token-0001';
-$jwt = new JwToken(str_repeat('s', 32), 'HS256');
+$jwt = new JwToken(random_bytes(32), 'HS256');
 $token = $jwt->createToken(['jti' => $jti]);
 $jwt->revocationStore = new InMemoryRevocationStore([$jti]);
 $jwt->setRequireJtiForRevocation(true);
@@ -144,7 +204,7 @@ if ($jwt->validateToken($token)) {
 }
 ```
 
-Use uma implementação própria para revogação persistente ou distribuída. A biblioteca não oferece prevenção de replay, rate limiting, gerenciamento de identidade ou decisões de autorização.
+Use uma implementação própria para revogação persistente ou distribuída. O segredo do exemplo é local ao processo e não deve ser usado como armazenamento de chave em produção. A biblioteca não oferece prevenção de replay, rate limiting, gerenciamento de identidade ou decisões de autorização.
 
 ## Modelo de segurança
 
