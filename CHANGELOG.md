@@ -31,6 +31,12 @@ All notable changes to JwToken are documented here. Dates use ISO 8601 format.
   revocation and claims.
 - EdDSA remains legacy and is not inferred from token data; no ML-DSA support was
   added.
+- Enforced explicit `iat` when `setMaxTokenAge()` is configured and added the
+  opt-in `setRequireExpiration(true)` policy.
+- Enforced RFC 7519 audience types, rejected malformed present `jti` values when
+  revocation is configured, and removed implicit token-creation logging.
+- Corrected `clockSkew` and `validateToken()` documentation and simplified
+  unsupported critical-header rejection.
 
 ### Documentation and tooling
 
@@ -42,8 +48,8 @@ All notable changes to JwToken are documented here. Dates use ISO 8601 format.
 
 ### Validation
 
-- 269 PHPUnit tests and 2,596 assertions pass.
-- Line coverage: 90.80%.
+- 273 PHPUnit tests and 2,605 assertions pass.
+- Line coverage: 90.85%.
 - PHPStan, CS Fixer, Composer quality, Composer validate and Composer audit pass.
 - No mutation testing was run as part of release preparation.
 

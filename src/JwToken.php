@@ -71,6 +71,8 @@ class JwToken
      * @var int Maximum age for iat claim (1 year)
      */
     private int $maxTokenAge = 31536000;
+    private bool $requireIssuedAtForMaxAge = false;
+    private bool $requireExpiration = false;
     /**
      * @var RevocationStoreInterface|null
      */
@@ -303,7 +305,7 @@ class JwToken
     }
 
     /**
-     * @param int $seconds Clock skew tolerance in seconds (max 300)
+     * @param int $seconds Clock skew tolerance in seconds (max 60)
      * @return void
      */
     public function setClockSkew(int $seconds): void
@@ -332,6 +334,15 @@ class JwToken
             throw new InvalidArgumentException('maxTokenAge must be at least 60 seconds.');
         }
         $this->maxTokenAge = $seconds;
+        $this->requireIssuedAtForMaxAge = true;
+    }
+
+    /**
+     * Require an expiration claim during token validation.
+     */
+    public function setRequireExpiration(bool $required): void
+    {
+        $this->requireExpiration = $required;
     }
 
     /**
@@ -405,9 +416,6 @@ class JwToken
         $this->ensureTimestampClaim($payloadArray, 'exp', time() + (60 * $minutes));
         $this->ensureTimestampClaim($payloadArray, 'iat', time());
         $this->ensureTimestampClaim($payloadArray, 'nbf', null); // Optional
-
-        // SECURITY: Warn if nbf > iat (token created but not valid yet)
-        $payloadArray = $this->getPayloadArray($payloadArray);
 
         // SECURITY: Validate or generate jti
         $payloadArray['jti'] ??= bin2hex(random_bytes(16));
@@ -547,7 +555,11 @@ class JwToken
         );
     }
 
-    /** @param array<string, mixed> $header */
+    /**
+     * @param array<string, mixed> $header
+     * @return string|OpenSSLAsymmetricKey
+     * @throws JsonException
+     */
     private function resolveSigningKey(array $header): string|OpenSSLAsymmetricKey
     {
         return match ($this->algorithmDescriptor->family) {
@@ -944,8 +956,8 @@ class JwToken
      * @param string $token
      *
      * @return bool
-     * @throws JsonException
-     * @throws \SodiumException
+     * Returns false for a validly structured token with an invalid signature.
+     * Throws InvalidArgumentException with a generic message for malformed or unsupported tokens.
      */
     public function validateToken(string $token): bool
     {
@@ -955,6 +967,8 @@ class JwToken
             $this->requireJtiForRevocation,
             $this->clockSkew,
             $this->maxTokenAge,
+            $this->requireIssuedAtForMaxAge,
+            $this->requireExpiration,
             $this->expectedIssuer,
             $this->expectedSubject,
             $this->expectedAudience,
@@ -980,23 +994,4 @@ class JwToken
         return $this->tokenStructureValidator->decodePayload($base64UrlPayload);
     }
 
-    /**
-     * @param array<string, mixed> $payloadArray
-     * @return array<string, mixed>
-     */
-    private function getPayloadArray(array $payloadArray): array
-    {
-        if (isset($payloadArray['nbf'], $payloadArray['iat']) && $payloadArray['nbf'] > $payloadArray['iat']) {
-            $delaySeconds = $payloadArray['nbf'] - $payloadArray['iat'];
-            $delayHours = round($delaySeconds / 3600, 1);
-
-            error_log(sprintf(
-                '[JWT Info] Token created with deferred activation (nbf > iat by %s seconds / ~%s hours). ' .
-                'Token will not be valid until nbf timestamp. This is a legitimate use case for scheduled access.',
-                $delaySeconds,
-                $delayHours
-            ));
-        }
-        return $payloadArray;
-    }
 }

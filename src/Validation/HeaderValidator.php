@@ -60,22 +60,7 @@ final class HeaderValidator
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
         }
 
-        /** @var array<string, bool> $seen */
-        $seen = [];
-        foreach ($crit as $name) {
-            if (
-                !is_string($name) ||
-                $name === '' ||
-                isset($seen[$name]) ||
-                !array_key_exists($name, $header)
-            ) {
-                throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
-            }
-
-            $seen[$name] = true;
-
-            // No critical extension parameters are supported by this library.
-            throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
-        }
+        // No critical extension parameters are supported by this library.
+        throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR);
     }
 }

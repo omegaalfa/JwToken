@@ -33,6 +33,8 @@ final class TokenValidationPipeline
         bool $requireJtiForRevocation,
         int $clockSkew,
         int $maxTokenAge,
+        bool $requireIssuedAt,
+        bool $requireExpiration,
         ?string $expectedIssuer,
         ?string $expectedSubject,
         ?string $expectedAudience,
@@ -49,7 +51,7 @@ final class TokenValidationPipeline
         $this->headerValidator->validate($header, $this->algorithmDescriptor, $this->configuredAlgorithm);
 
         try {
-            $payload = $this->structureValidator->decodePayload($base64UrlPayload);
+            $payloadDocument = $this->structureValidator->decodePayloadDocument($base64UrlPayload);
         } catch (JsonException $exception) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
         }
@@ -71,14 +73,18 @@ final class TokenValidationPipeline
             return false;
         }
 
+        $payload = $payloadDocument['payload'];
         if (!$this->revocationValidator->validate($payload, $revocationStore, $requireJtiForRevocation)) {
             return false;
         }
 
         return $this->claimsValidator->validate(
-            $payload,
+            $payloadDocument['payload'],
             $clockSkew,
             $maxTokenAge,
+            $requireIssuedAt,
+            $requireExpiration,
+            $payloadDocument['audienceIsObject'],
             $expectedIssuer,
             $expectedSubject,
             $expectedAudience,

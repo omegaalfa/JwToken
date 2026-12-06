@@ -16,11 +16,22 @@ final class ClaimsValidator
         array $payload,
         int $clockSkew,
         int $maxTokenAge,
+        bool $requireIssuedAt,
+        bool $requireExpiration,
+        bool $audienceIsObject,
         ?string $expectedIssuer,
         ?string $expectedSubject,
         ?string $expectedAudience,
     ): bool {
         $now = time();
+
+        if ($requireExpiration && !array_key_exists('exp', $payload)) {
+            return false;
+        }
+
+        if ($requireIssuedAt && !array_key_exists('iat', $payload)) {
+            return false;
+        }
 
         if (array_key_exists('exp', $payload) && !is_int($payload['exp'])) {
             return false;
@@ -81,8 +92,22 @@ final class ClaimsValidator
                 return false;
             }
 
+            if ($audienceIsObject) {
+                return false;
+            }
+
             $audience = $payload['aud'];
-            $audiences = is_array($audience) ? $audience : [$audience];
+            if (is_array($audience)) {
+                if (!array_is_list($audience) || array_filter($audience, static fn (mixed $value): bool => !is_string($value)) !== []) {
+                    return false;
+                }
+                $audiences = $audience;
+            } elseif (is_string($audience)) {
+                $audiences = [$audience];
+            } else {
+                return false;
+            }
+
             if (!in_array($expectedAudience, $audiences, true)) {
                 return false;
             }

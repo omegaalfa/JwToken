@@ -340,6 +340,35 @@ final class JwTokenSecurityTest extends TestCase
         )));
     }
 
+    public function testConfiguredRevocationRejectsInvalidPresentJti(): void
+    {
+        $this->jwt->revocationStore = new \Omegaalfa\Jwtoken\InMemoryRevocationStore();
+
+        foreach (['short', 123, null] as $jti) {
+            self::assertFalse($this->jwt->validateToken($this->createHmacToken(
+                ['alg' => 'HS256', 'typ' => 'JWT'],
+                ['jti' => $jti],
+            )));
+        }
+    }
+
+    public function testScheduledActivationDoesNotWriteToErrorLog(): void
+    {
+        $logPath = tempnam(sys_get_temp_dir(), 'jwtoken-log-');
+        self::assertIsString($logPath);
+        $this->temporaryFiles[] = $logPath;
+        $previousErrorLog = ini_get('error_log');
+        ini_set('error_log', $logPath);
+
+        try {
+            $this->jwt->createToken(['iat' => time(), 'nbf' => time() + 3600]);
+        } finally {
+            ini_set('error_log', is_string($previousErrorLog) ? $previousErrorLog : '');
+        }
+
+        self::assertSame('', file_get_contents($logPath));
+    }
+
     public function testRevocationStoreExceptionsFailClosedWithGenericError(): void
     {
         $this->jwt->revocationStore = new class () implements \Omegaalfa\Jwtoken\RevocationStoreInterface {
@@ -472,6 +501,28 @@ final class JwTokenSecurityTest extends TestCase
         }
     }
 
+    public function testMaxTokenAgeRequiresIssuedAtWhenEnabled(): void
+    {
+        $this->jwt->setMaxTokenAge(60);
+        $token = $this->createHmacTokenFromJson(
+            '{"alg":"HS256","typ":"JWT"}',
+            '{"exp":' . (time() + 120) . ',"jti":"aaaaaaaaaaaaaaaa","iss":"' . self::ISSUER . '","aud":"' . self::AUDIENCE . '"}',
+        );
+
+        self::assertFalse($this->jwt->validateToken($token));
+    }
+
+    public function testExpirationCanBeRequiredIndependently(): void
+    {
+        $this->jwt->setRequireExpiration(true);
+        $token = $this->createHmacTokenFromJson(
+            '{"alg":"HS256","typ":"JWT"}',
+            '{"iat":' . time() . ',"jti":"aaaaaaaaaaaaaaaa","iss":"' . self::ISSUER . '","aud":"' . self::AUDIENCE . '"}',
+        );
+
+        self::assertFalse($this->jwt->validateToken($token));
+    }
+
     public function testIssuerAndAudienceScopeAreEnforced(): void
     {
         $this->assertFalse($this->jwt->validateToken($this->createHmacToken(
@@ -492,6 +543,16 @@ final class JwTokenSecurityTest extends TestCase
         $this->assertTrue($this->jwt->validateToken($this->createHmacToken(
             ['alg' => 'HS256', 'typ' => 'JWT'],
             ['aud' => [self::AUDIENCE, 'secondary-audience']],
+        )));
+
+        $this->assertFalse($this->jwt->validateToken($this->createHmacTokenFromJson(
+            '{"alg":"HS256","typ":"JWT"}',
+            '{"sub":"user-123","exp":' . (time() + 120) . ',"iat":' . time() . ',"jti":"aaaaaaaaaaaaaaaa","iss":"' . self::ISSUER . '","aud":{"0":"' . self::AUDIENCE . '"}}',
+        )));
+
+        $this->assertFalse($this->jwt->validateToken($this->createHmacToken(
+            ['alg' => 'HS256', 'typ' => 'JWT'],
+            ['aud' => [self::AUDIENCE, 123]],
         )));
     }
 

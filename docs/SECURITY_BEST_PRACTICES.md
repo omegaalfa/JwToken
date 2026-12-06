@@ -128,6 +128,8 @@ ML-DSA-44 is not enabled. The installed OpenSSL provider can sign and verify the
 
 **This library does NOT implement rate limiting.** Applications **MUST** implement their own rate limiting for `validateToken()` to prevent DoS attacks.
 
+When `maxTokenAge` is explicitly configured, tokens must contain a valid `iat` claim. Use `setRequireExpiration(true)` when an application also requires every validated token to contain `exp`. Audience validation rejects JSON objects and arrays containing non-string values.
+
 #### Recommended Limits:
 ```php
 // Example using middleware

@@ -29,6 +29,10 @@ final class RevocationValidator
             return false;
         }
 
+        if (array_key_exists('jti', $payload) && !$this->isValidJti($payload['jti'])) {
+            return false;
+        }
+
         if (isset($payload['jti']) && is_string($payload['jti'])) {
             try {
                 if ($store->isRevoked($payload['jti'])) {

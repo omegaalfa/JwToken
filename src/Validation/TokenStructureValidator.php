@@ -59,18 +59,29 @@ final class TokenStructureValidator
      */
     public function decodePayload(string $segment): array
     {
+        return $this->decodePayloadDocument($segment)['payload'];
+    }
+
+    /**
+     * @return array{payload: array<string, mixed>, audienceIsObject: bool}
+     * @throws JsonException
+     */
+    public function decodePayloadDocument(string $segment): array
+    {
         $payload = $this->baseDecode($segment);
         if (!$this->assertNoDuplicateJsonProperties($payload)) {
             throw new JsonException('Payload inválido.');
         }
 
-        $decoded = json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
-        if (!is_array($decoded)) {
+        $decoded = json_decode($payload, false, 512, JSON_THROW_ON_ERROR);
+        if (!$decoded instanceof \stdClass) {
             throw new JsonException('Payload inválido.');
         }
 
-        /** @var array<string, mixed> $decoded */
-        return $decoded;
+        $audienceIsObject = property_exists($decoded, 'aud') && $decoded->aud instanceof \stdClass;
+        $normalized = $this->normalizeJsonObject($decoded);
+
+        return ['payload' => $normalized, 'audienceIsObject' => $audienceIsObject];
     }
 
     public function decodeSignature(string $segment): string
@@ -121,6 +132,36 @@ final class TokenStructureValidator
         } catch (JsonException|InvalidArgumentException $exception) {
             throw new InvalidArgumentException(self::GENERIC_VALIDATION_ERROR, 0, $exception);
         }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function normalizeJsonObject(\stdClass $object): array
+    {
+        $normalized = [];
+        foreach (get_object_vars($object) as $name => $value) {
+            $normalized[$name] = $value instanceof \stdClass
+                ? $this->normalizeJsonObject($value)
+                : (is_array($value) ? $this->normalizeJsonArray($value) : $value);
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @param array<mixed> $values
+     * @return array<mixed>
+     */
+    private function normalizeJsonArray(array $values): array
+    {
+        foreach ($values as $index => $value) {
+            $values[$index] = $value instanceof \stdClass
+                ? $this->normalizeJsonObject($value)
+                : (is_array($value) ? $this->normalizeJsonArray($value) : $value);
+        }
+
+        return $values;
     }
 
     private function scanJsonValue(string $json, int &$offset, int $depth): void

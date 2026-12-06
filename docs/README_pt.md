@@ -110,7 +110,7 @@ if (! $jwt->validateToken($token)) {
 $claims = $jwt->decodeToken($token);
 ```
 
-`validateToken()` retorna `bool`; `decodeToken()` retorna os claims decodificados como `array` e lança exceção quando o token é inválido. Mantenha o resultado da validação na fronteira de confiança antes de usar claims para autorização.
+`validateToken()` retorna `true` para um token válido e `false` para uma assinatura inválida. Tokens malformados ou não suportados lançam `InvalidArgumentException` com a mensagem genérica `Invalid token.`. `decodeToken()` retorna os claims decodificados como `array` e lança exceção quando o token é inválido. Mantenha o resultado da validação na fronteira de confiança antes de usar claims para autorização.
 
 ## Algoritmos
 
@@ -146,11 +146,12 @@ Os setters disponíveis são `setHmacKeys()`, `setRsaKeyPaths()`, `setEd25519Key
 | Política | API | Comportamento |
 | --- | --- | --- |
 | Emissor | `$expectedIssuer` | Valida `iss` quando configurado. |
-| Audiência | `$expectedAudience` | Valida `aud` quando configurado. |
+| Audiência | `$expectedAudience` | Aceita somente string ou array JSON contendo apenas strings; objetos JSON e arrays com tipos mistos são rejeitados. |
 | Sujeito | `$expectedSubject` | Valida `sub` quando configurado. |
 | Tolerância de relógio | `setClockSkew(int)` | De 0 a 60 segundos; o padrão é 10. |
 | Idade do token | `setMaxTokenAge(int)` | Limita a idade do claim `iat`; o padrão é um ano. |
 | Revogação | `setRequireJtiForRevocation(bool)` | Exige `jti` válido quando a revogação está habilitada. |
+| Expiração | `setRequireExpiration(bool)` | Exige `exp` durante a validação; o padrão é `false`. |
 
 `createToken()` normaliza o payload para claims, valida timestamps e emite um JWT compacto assinado. Timestamps inválidos, algoritmos não suportados, chaves malformadas e claims inválidos falham explicitamente.
 
