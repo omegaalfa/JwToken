@@ -40,14 +40,14 @@ Thank you for helping keep JwToken secure. Together we protect critical authenti
 
 ## Recent defensive audit
 
-On 2026-12-02, `src/JwToken.php` was reviewed against the JWS/JWT parsing requirements relevant to RFC 7515:
+On 2026-12-02, `../src/JwToken.php` was reviewed against the JWS/JWT parsing requirements relevant to RFC 7515:
 
 - unsupported or unrecognized `crit` declarations are rejected;
 - `jwk`, `jku`, `x5u` and `x5c` do not influence key resolution;
 - header, payload and signature segments require canonical, unpadded Base64URL;
 - surrounding whitespace, invalid alphabet characters and non-canonical trailing bits are rejected.
 
-Regression tests cover these cases in `tests/JwtManagerTest.php`. This was a focused repository code audit, not an independent certification or a full application penetration test.
+Regression tests cover these cases in `../tests/JwtManagerTest.php`. This was a focused repository code audit, not an independent certification or a full application penetration test.
 
 ## Verification commands
 

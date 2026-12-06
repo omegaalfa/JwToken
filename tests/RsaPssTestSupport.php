@@ -13,8 +13,7 @@ trait RsaPssTestSupport
             || !function_exists('openssl_sign')
             || !function_exists('openssl_verify')
             || !defined('OPENSSL_PKCS1_PSS_PADDING')
-            || (new \ReflectionFunction('openssl_sign'))->getNumberOfParameters() < 6
-            || (new \ReflectionFunction('openssl_verify'))->getNumberOfParameters() < 6
+            || PHP_VERSION_ID < 80600
         ) {
             self::markTestSkipped('This test requires native OpenSSL RSA-PSS APIs with explicit salt-length support.');
         }
@@ -26,7 +25,6 @@ trait RsaPssTestSupport
             && function_exists('openssl_sign')
             && function_exists('openssl_verify')
             && defined('OPENSSL_PKCS1_PSS_PADDING')
-            && (new \ReflectionFunction('openssl_sign'))->getNumberOfParameters() >= 6
-            && (new \ReflectionFunction('openssl_verify'))->getNumberOfParameters() >= 6;
+            && PHP_VERSION_ID >= 80600;
     }
 }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use Omegaalfa\Jwtoken\InMemoryRevocationStore;
 use Omegaalfa\Jwtoken\JwToken;
+use Omegaalfa\Jwtoken\Algorithm\AlgorithmRegistry;
+use Omegaalfa\Jwtoken\Crypto\EcStrategy;
 use PHPUnit\Framework\TestCase;
 
 final class ES256KTest extends TestCase
@@ -315,8 +317,8 @@ final class ES256KTest extends TestCase
     {
         $this->requireSecp256k1();
         $jwt = $this->newToken();
-        $toDer = new ReflectionMethod(JwToken::class, 'joseToDerSignature');
-        $fromDer = new ReflectionMethod(JwToken::class, 'derToJoseSignature');
+        $toDer = $this->privateMethod($jwt, 'joseToDerSignature');
+        $fromDer = $this->privateMethod($jwt, 'derToJoseSignature');
         $order = hex2bin(self::SECP256K1_ORDER_HEX);
         self::assertIsString($order);
         self::assertSame(32, strlen($order));
@@ -328,7 +330,7 @@ final class ES256KTest extends TestCase
 
         foreach ([$one, $orderMinusOne] as $component) {
             foreach ([$component . $one, $one . $component] as $signature) {
-                self::assertSame($signature, $fromDer->invoke($jwt, $toDer->invoke($jwt, $signature)));
+                self::assertSame($signature, $fromDer($toDer($signature)));
             }
         }
 
@@ -346,13 +348,13 @@ final class ES256KTest extends TestCase
     {
         $this->requireSecp256k1();
         $jwt = $this->newToken();
-        $toDer = new ReflectionMethod(JwToken::class, 'joseToDerSignature');
+        $toDer = $this->privateMethod($jwt, 'joseToDerSignature');
         $one = str_repeat("\0", 31) . "\x01";
         $signature = $this->encodeBase64Url($one . $one);
         $header = $this->encodeBase64Url(json_encode(['alg' => 'ES256K', 'typ' => 'JWT'], JSON_THROW_ON_ERROR));
         $payload = $this->encodeBase64Url(json_encode($this->validClaims(), JSON_THROW_ON_ERROR));
 
-        self::assertIsString($toDer->invoke($jwt, $one . $one));
+        self::assertIsString($toDer($one . $one));
         self::assertFalse($jwt->validateToken($header . '.' . $payload . '.' . $signature));
     }
 
@@ -360,13 +362,13 @@ final class ES256KTest extends TestCase
     {
         $this->requireSecp256k1();
         $jwt = $this->newToken();
-        $toDer = new ReflectionMethod(JwToken::class, 'joseToDerSignature');
-        $fromDer = new ReflectionMethod(JwToken::class, 'derToJoseSignature');
+        $toDer = $this->privateMethod($jwt, 'joseToDerSignature');
+        $fromDer = $this->privateMethod($jwt, 'derToJoseSignature');
         $one = str_repeat("\0", 31) . "\x01";
         $highBit = "\x80" . str_repeat("\x01", 31);
 
         foreach ([$one . $one, $highBit . $highBit] as $signature) {
-            self::assertSame($signature, $fromDer->invoke($jwt, $toDer->invoke($jwt, $signature)));
+            self::assertSame($signature, $fromDer($toDer($signature)));
         }
 
         $malformedDer = [
@@ -658,10 +660,23 @@ final class ES256KTest extends TestCase
         }
     }
 
-    private function assertInvalidPrivateCall(ReflectionMethod $method, JwToken $jwt, string $input): void
+    /** @return Closure(string): string */
+    private function privateMethod(JwToken $jwt, string $method): Closure
+    {
+        $strategy = new EcStrategy();
+        $parameters = $strategy->parameters(AlgorithmRegistry::resolve('ES256K'));
+
+        return match ($method) {
+            'derToJoseSignature' => static fn (string $value): string => $strategy->derToJoseSignature($value, $parameters),
+            'joseToDerSignature' => static fn (string $value): string => $strategy->joseToDerSignature($value, $parameters),
+            default => throw new InvalidArgumentException('Unknown EC conversion.'),
+        };
+    }
+
+    private function assertInvalidPrivateCall(Closure $method, JwToken $jwt, string $input): void
     {
         try {
-            $method->invoke($jwt, $input);
+            $method($input);
             self::fail('Malformed ECDSA material was accepted.');
         } catch (InvalidArgumentException $exception) {
             self::assertSame('Invalid token.', $exception->getMessage());

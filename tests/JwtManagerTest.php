@@ -15,8 +15,6 @@ class JwtManagerTest extends TestCase
     {
         // Use a 32-byte secret as required by security hardening
         $this->jwtManager = new JwToken('this-is-a-secure-32-byte-secret-key-for-testing');
-        $this->jwtManager->pathPrivateKey = 'path/to/private.key';
-        $this->jwtManager->pathPublicKey = 'path/to/public.key';
         $this->jwtManager->expectedIssuer = 'https://example-issuer';
         $this->jwtManager->expectedAudience = 'example-audience';
     }

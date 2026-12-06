@@ -354,6 +354,57 @@ final class JwTokenSecurityTest extends TestCase
         ));
     }
 
+    public function testPipelineStopsBeforeRevocationWhenSignatureIsInvalid(): void
+    {
+        $this->jwt->revocationStore = new class () implements \Omegaalfa\Jwtoken\RevocationStoreInterface {
+            public function isRevoked(string $jti): bool
+            {
+                throw new RuntimeException('revocation must not run');
+            }
+        };
+
+        $parts = explode('.', $this->createHmacToken(['alg' => 'HS256', 'typ' => 'JWT']));
+        $last = substr($parts[2], -1);
+        $parts[2] = substr($parts[2], 0, -1) . ($last === 'A' ? 'B' : 'A');
+
+        self::assertFalse($this->jwt->validateToken(implode('.', $parts)));
+    }
+
+    public function testPipelineRunsRevocationBeforeClaims(): void
+    {
+        $called = false;
+        $this->jwt->revocationStore = new class ($called) implements \Omegaalfa\Jwtoken\RevocationStoreInterface {
+            public function __construct(private bool &$called)
+            {
+            }
+
+            public function isRevoked(string $jti): bool
+            {
+                $this->called = true;
+
+                return false;
+            }
+        };
+
+        self::assertFalse($this->jwt->validateToken($this->createHmacToken(
+            ['alg' => 'HS256', 'typ' => 'JWT'],
+            ['exp' => time() - 11],
+        )));
+        self::assertTrue($called);
+    }
+
+    public function testPipelineConfigurationRemainsIsolatedAcrossClones(): void
+    {
+        $jti = str_repeat('c', 16);
+        $token = $this->createHmacToken(['alg' => 'HS256', 'typ' => 'JWT'], ['jti' => $jti]);
+        $this->jwt->revocationStore = new \Omegaalfa\Jwtoken\InMemoryRevocationStore([$jti]);
+        $clone = clone $this->jwt;
+        $clone->revocationStore = null;
+
+        self::assertFalse($this->jwt->validateToken($token));
+        self::assertTrue($clone->validateToken($token));
+    }
+
     public function testUnknownKidDoesNotFallBackToDefaultHmacSecret(): void
     {
         $this->jwt->setHmacKeys(['known' => self::SECRET]);
@@ -480,6 +531,47 @@ final class JwTokenSecurityTest extends TestCase
 
         $invalidPayload = $parts[0] . '.' . $this->base64UrlEncode('{') . '.' . $parts[2];
         $this->assertGenericValidationException(fn (): bool => $this->jwt->validateToken($invalidPayload));
+    }
+
+    public function testClaimsSetRequiresObjectRootAndPreservesNestedArrays(): void
+    {
+        $this->jwt->expectedIssuer = null;
+        $this->jwt->expectedAudience = null;
+
+        foreach (['[]', '[1,{"nested":[true,null]}]', '"scalar"', '42', 'true', 'false', 'null'] as $payloadJson) {
+            $token = $this->createHmacTokenFromJson(
+                '{"alg":"HS256","typ":"JWT"}',
+                $payloadJson,
+            );
+
+            $this->assertGenericValidationException(fn (): bool => $this->jwt->validateToken($token));
+        }
+
+        foreach (['{}', '{"nested":[1,{"values":[true,null]}]}'] as $payloadJson) {
+            $token = $this->createHmacTokenFromJson(
+                '{"alg":"HS256","typ":"JWT"}',
+                $payloadJson,
+            );
+
+            $this->assertTrue($this->jwt->validateToken($token));
+        }
+
+        $duplicateNestedProperty = $this->createHmacTokenFromJson(
+            '{"alg":"HS256","typ":"JWT"}',
+            '{"nested":{"claim":1,"claim":2}}',
+        );
+        $this->assertGenericValidationException(fn (): bool => $this->jwt->validateToken($duplicateNestedProperty));
+    }
+
+    public function testDecodeTokenKeepsJsonExceptionForNonObjectPayload(): void
+    {
+        $token = $this->createHmacTokenFromJson(
+            '{"alg":"HS256","typ":"JWT"}',
+            '[]',
+        );
+
+        $this->expectException(JsonException::class);
+        $this->jwt->decodeToken($token);
     }
 
     public function testCriticalHeadersAndNonCanonicalSegmentsUseGenericErrors(): void

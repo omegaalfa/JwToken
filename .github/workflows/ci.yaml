@@ -17,10 +17,10 @@ jobs:
 
       - uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.4'
+          php-version: '8.6'
           coverage: xdebug
 
-      # 👇 mover o cache aqui garante que o Composer use PHP 8.4
+      # O cache usa a mesma versão PHP declarada pelo projeto.
       - name: 📦 Cache Composer packages
         id: composer-cache
         uses: actions/cache@v5

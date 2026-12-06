@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use Omegaalfa\Jwtoken\JwToken;
+use Omegaalfa\Jwtoken\Algorithm\AlgorithmRegistry;
+use Omegaalfa\Jwtoken\Crypto\EcStrategy;
 use PHPUnit\Framework\TestCase;
 
 final class ES256Test extends TestCase
@@ -270,9 +272,14 @@ final class ES256Test extends TestCase
     /** @return Closure(string): string */
     private function privateMethod(JwToken $jwt, string $method): Closure
     {
-        $reflection = new ReflectionMethod($jwt, $method);
+        $strategy = new EcStrategy();
+        $parameters = $strategy->parameters(AlgorithmRegistry::resolve('ES256'));
 
-        return static fn (string $value): string => $reflection->invoke($jwt, $value);
+        return match ($method) {
+            'derToJoseSignature' => static fn (string $value): string => $strategy->derToJoseSignature($value, $parameters),
+            'joseToDerSignature' => static fn (string $value): string => $strategy->joseToDerSignature($value, $parameters),
+            default => throw new InvalidArgumentException('Unknown EC conversion.'),
+        };
     }
 
     private function newToken(): JwToken

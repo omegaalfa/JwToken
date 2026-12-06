@@ -4,6 +4,7 @@ declare(strict_types=1);
 require dirname(__DIR__) . '/vendor/autoload.php';
 
 use Omegaalfa\Jwtoken\JwToken;
+use Omegaalfa\Jwtoken\Validation\TokenStructureValidator;
 
 if (!extension_loaded('sodium')) {
     throw new RuntimeException('ext-sodium is required to benchmark the supported Ed25519 algorithm.');
@@ -84,7 +85,8 @@ $p95 = static function (array $values): float {
 };
 echo 'PHP=' . PHP_VERSION . '; OpenSSL=' . OPENSSL_VERSION_TEXT . '; sodium=' . SODIUM_LIBRARY_VERSION . '; repetitions=' . $repetitions . '; iterations=' . $iterations . '; warmups=' . $warmups . PHP_EOL;
 echo "type,algorithm,payload_bytes,median_us_per_op,p95_batch_us_per_op,measured_ops_per_second\n";
-$scan = new ReflectionMethod(JwToken::class, 'assertNoDuplicateJsonProperties');
+$scan = new ReflectionMethod(TokenStructureValidator::class, 'assertNoDuplicateJsonProperties');
+$scanValidator = new TokenStructureValidator();
 foreach ($sizes as $size) {
     $claims = ['data' => str_repeat('a', $size), 'exp' => time() + 3600, 'iat' => time(), 'jti' => str_repeat('b', 32)];
     $scanJson = json_encode(['data' => str_repeat('a', $size)], JSON_THROW_ON_ERROR);
@@ -93,7 +95,7 @@ foreach ($sizes as $size) {
     for ($sample = 0; $sample < $repetitions; ++$sample) {
         $start = hrtime(true);
         for ($i = 0; $i < $scanIterations; ++$i) {
-            $scan->invoke($algorithms['HS256'], $scanJson);
+            $scan->invoke($scanValidator, $scanJson);
         }
         $scanSamples[] = (hrtime(true) - $start) / $scanIterations;
     }

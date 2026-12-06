@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "2ba500024ec5cdf712fbf6cceb79ecc3",
+    "content-hash": "d73b661ae94a0b47349f3b736a6b20f1",
     "packages": [
         {
             "name": "psr/http-message",
@@ -5576,7 +5576,7 @@
     "prefer-stable": false,
     "prefer-lowest": false,
     "platform": {
-        "php": "^8.4",
+        "php": "^8.6",
         "ext-openssl": "*"
     },
     "platform-dev": {},
